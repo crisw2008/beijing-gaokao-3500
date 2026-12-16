@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta
+      name="description"
+      content="私人使用的纯文字背词网站：每日学习、间隔复习、错词、统计与 GitHub 私有存档。"
+    />
+    <meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#151916" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="词轴" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <title>词轴 · 高考英语词汇</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('cizhou:theme:v1');
+          var dark =
+            saved === 'dark' ||
+            ((saved === 'system' || !saved) &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        } catch (error) {
+          document.documentElement.dataset.theme = 'light';
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index--Ce-swjR.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CVZOxyGy.css">
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>需要启用 JavaScript 才能使用词轴。</noscript>
+  </body>
+</html>
