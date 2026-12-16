@@ -398,8 +398,12 @@ function normalizeSpellingInput(value: string): string {
   return (value || '').normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
 }
 
-function compactSpelling(value: string): string {
-  return normalizeSpellingInput(value).toLowerCase().replace(/[\s\-_.,;:!?'"()（）]/g, '');
+function compactSpelling(value: string, preserveCase = false): string {
+  const normalized = normalizeSpellingInput(value);
+  return (preserveCase ? normalized : normalized.toLowerCase()).replace(
+    /[\s\-_.,;:!?'"()（）]/g,
+    '',
+  );
 }
 
 export function acceptedSpellings(word: Word): string[] {
@@ -411,12 +415,14 @@ export function isSpellingAccepted(word: Word, input: string): boolean {
   if (!user) return false;
   const candidates = acceptedSpellings(word);
   for (const candidate of candidates) {
+    const expected = normalizeSpellingInput(candidate);
     if (word.caseSensitive) {
-      if (user === candidate) return true;
-      if (compactSpelling(user) === compactSpelling(candidate)) return true;
+      // 专有名词/缩写：标点和空格可以有容错，但大小写必须一致。
+      if (user === expected) return true;
+      if (compactSpelling(user, true) === compactSpelling(expected, true)) return true;
     } else {
-      if (user.toLowerCase() === candidate.toLowerCase()) return true;
-      if (compactSpelling(user) === compactSpelling(candidate)) return true;
+      if (user.toLowerCase() === expected.toLowerCase()) return true;
+      if (compactSpelling(user) === compactSpelling(expected)) return true;
     }
   }
   return false;

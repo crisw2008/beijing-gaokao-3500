@@ -1,0 +1,324 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildLearningSessionQueue,
+  buildPlanPayload,
+  buildQuestion,
+  chooseRetryType,
+  chooseReviewQuestionType,
+  evaluateObjective,
+  evaluateRecall,
+  evaluateSpelling,
+  isRetryWorthy,
+  isSpellingAccepted,
+  makeRetryItem,
+  retryInsertIndex,
+  spellingIssues,
+} from '../src/lib/study';
+import { planRoundId, practiceRoundId } from '../src/lib/rounds';
+import type { LearnItem, QuestionSnapshot } from '../src/lib/types';
+import { DEFAULT_TEST_SETTINGS, makeAnswer, makeDerived, makePlan, makeWord, makeWordState } from './fixtures';
+
+function item(overrides: Partial<LearnItem> = {}): LearnItem {
+  return {
+    id: 'item-1',
+    wordId: 'w1',
+    intent: 'plan-review',
+    phase: 'first',
+    roundId: 'round-1',
+    questionType: 'en-zh-choice',
+    mode: 'question',
+    ...overrides,
+  };
+}
+
+function snapshot(overrides: Partial<QuestionSnapshot> = {}): QuestionSnapshot {
+  return {
+    type: 'en-zh-choice',
+    prompt: 'alpha',
+    choices: ['a', 'b', 'c', 'd'],
+    answer: 'b',
+    answerIndex: 1,
+    ...overrides,
+  };
+}
+
+describe('拼写判定', () => {
+  it('接受已核验的英美拼写，但大小写敏感的缩写不允许改变大小写', () => {
+    const colour = makeWord('w-colour', { word: 'colour', answer: 'colour', aliases: ['color'] });
+    expect(isSpellingAccepted(colour, 'color')).toBe(true);
+    expect(isSpellingAccepted(colour, 'Colour')).toBe(true);
+    expect(isSpellingAccepted(colour, 'colours')).toBe(false);
+
+    const ad = makeWord('w-ad', { word: 'AD', answer: 'AD', caseSensitive: true });
+    expect(isSpellingAccepted(ad, 'AD')).toBe(true);
+    expect(isSpellingAccepted(ad, 'ad')).toBe(false);
+
+    const tshirt = makeWord('w-tshirt', {
+      word: 'T-shirt',
+      answer: 'T-shirt',
+      caseSensitive: true,
+    });
+    expect(isSpellingAccepted(tshirt, 'Tshirt')).toBe(true);
+    expect(isSpellingAccepted(tshirt, 't-shirt')).toBe(false);
+  });
+
+  it('给出基本的拼写错误分类', () => {
+    expect(spellingIssues('color', 'colr')).toContain('遗漏字母');
+    expect(spellingIssues('color', 'colour')).toContain('多写字母');
+    expect(spellingIssues('color', 'colro').length).toBeGreaterThan(0);
+    expect(spellingIssues('color', 'color')).toEqual([]);
+  });
+});
+
+describe('评分与重测队列', () => {
+  it('选择题正确、错误和提示的使用分别产生正确评分', () => {
+    const question = snapshot();
+    const right = evaluateObjective(question, 'b');
+    expect(right.correct).toBe(true);
+    expect(right.grade).toBe(3);
+    expect(right.independent).toBe(true);
+
+    const wrong = evaluateObjective(question, 'a');
+    expect(wrong.correct).toBe(false);
+    expect(wrong.grade).toBe(1);
+
+    const hinted = evaluateObjective(question, 'b', true);
+    expect(hinted.grade).toBe(2);
+    expect(hinted.independent).toBe(false);
+  });
+
+  it('自评 Hard 算完成但不算独立质量正确，Again 算失败', () => {
+    expect(evaluateRecall(2).correct).toBe(true);
+    expect(evaluateRecall(2).independent).toBe(false);
+    expect(evaluateRecall(2).grade).toBe(2);
+    expect(evaluateRecall(1).correct).toBe(false);
+    expect(evaluateRecall(3).independent).toBe(true);
+  });
+
+  it('拼写评分区分提示与大小写', () => {
+    const word = makeWord('w-ad', { word: 'AD', answer: 'AD', caseSensitive: true });
+    expect(evaluateSpelling(word, 'AD', false).grade).toBe(3);
+    expect(evaluateSpelling(word, 'AD', true).grade).toBe(2);
+    expect(evaluateSpelling(word, 'ad', false).correct).toBe(false);
+  });
+
+  it('错题重测会换成不同题型，且不再触发第二次重测', () => {
+    const spellable = makeWord('w1');
+    const phrase = makeWord('w2', { kind: 'phrase', spellable: false });
+    expect(chooseRetryType(spellable, 'en-zh-choice')).toBe('recall');
+    expect(chooseRetryType(spellable, 'recall')).toBe('en-zh-choice');
+    expect(chooseRetryType(spellable, 'zh-en-choice')).toBe('spelling');
+    expect(chooseRetryType(phrase, 'zh-en-choice')).toBe('recall');
+
+    const original = item({ questionType: 'en-zh-choice', phase: 'first' });
+    const retry = makeRetryItem(original, spellable, 'en-zh-choice');
+    expect(retry.phase).toBe('retry');
+    expect(retry.questionType).toBe('recall');
+    expect(retry.originalType).toBe('en-zh-choice');
+    expect(retryInsertIndex(10)).toBe(3);
+    expect(retryInsertIndex(0)).toBe(0);
+
+    const wrong = evaluateObjective(snapshot({ type: 'en-zh-choice' }), 'a');
+    expect(isRetryWorthy(wrong, 'first', wrong.grade)).toBe(true);
+    expect(isRetryWorthy(wrong, 'retry', wrong.grade)).toBe(false);
+    const right = evaluateObjective(snapshot({ type: 'en-zh-choice' }), 'b');
+    expect(isRetryWorthy(right, 'first', right.grade)).toBe(false);
+    const hinted = evaluateObjective(snapshot({ type: 'en-zh-choice' }), 'b', true);
+    expect(isRetryWorthy(hinted, 'first', hinted.grade)).toBe(true);
+  });
+});
+
+describe('每日计划与学习队列', () => {
+  it('新词按固定学习顺序取，并受每个计划目标限制', async () => {
+    const words = [
+      makeWord('a', { order: 3 }),
+      makeWord('b', { order: 1 }),
+      makeWord('c', { order: 4 }),
+      makeWord('d', { order: 2 }),
+    ];
+    const state = makeDerived([]);
+    const payload = await buildPlanPayload(words, state, {
+      ...DEFAULT_TEST_SETTINGS,
+      dailyNewTarget: 2,
+    }, '2026-12-16');
+    expect(payload.targetNew).toBe(2);
+    expect(payload.newWordIds).toEqual(['b', 'd']);
+  });
+
+  it('到期复习优先取预计保留率更低的词，并遵守复习上限', async () => {
+    const words = [
+      makeWord('w1'),
+      makeWord('w2'),
+      makeWord('w3'),
+      makeWord('new-1', { order: 10 }),
+      makeWord('new-2', { order: 11 }),
+    ];
+    const states = [
+      makeWordState('w1', { dueAt: '2026-12-16T05:00:00.000Z', retrievability: 0.9 }),
+      makeWordState('w2', { dueAt: '2026-12-16T06:00:00.000Z', retrievability: 0.6 }),
+      makeWordState('w3', { dueAt: '2026-12-16T07:00:00.000Z', retrievability: 0.75 }),
+    ];
+    const state = makeDerived(states);
+    const payload = await buildPlanPayload(
+      words,
+      state,
+      { ...DEFAULT_TEST_SETTINGS, dailyNewTarget: 1, reviewLimit: 2 },
+      '2026-12-16',
+    );
+    expect(payload.targetNew).toBe(1);
+    expect(payload.newWordIds).toEqual(['new-1']);
+    expect(payload.reviewWordIds).toEqual(['w2', 'w3']);
+    expect(payload.reviewRemaining).toBe(1);
+    expect(payload.config.desiredRetention).toBe(0.9);
+  });
+
+  it('复习先于新词；新词按 5 个一组，组后立刻进行组内巩固', () => {
+    const words = Array.from({ length: 8 }, (_, index) => makeWord(`w${index + 1}`));
+    const plan = makePlan({
+      newWordIds: ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7'],
+      reviewWordIds: ['w8'],
+    });
+    const queue = buildLearningSessionQueue({
+      words,
+      state: makeDerived([makeWordState('w8')]),
+      plan,
+      date: '2026-12-16',
+    });
+    expect(queue).toHaveLength(1 + 5 + 5 + 2 + 2);
+    expect(queue[0].intent).toBe('plan-review');
+    expect(queue[1].intent).toBe('plan-new');
+    expect(queue[1].mode).toBe('learn');
+    expect(queue[1].questionType).toBe('en-zh-choice');
+    expect(queue[1].group).toBe(1);
+    const practiceStart = 1 + 5;
+    expect(queue[practiceStart].phase).toBe('practice');
+    expect(queue[practiceStart].questionType).toBe('recall');
+    expect(queue[practiceStart].group).toBe(1);
+    expect(queue[practiceStart].roundId).toBe(practiceRoundId('2026-12-16', 'w1', 1));
+    expect(queue[practiceStart + 5].intent).toBe('plan-new');
+    expect(queue[practiceStart + 5].group).toBe(2);
+  });
+
+  it('已经完成正式轮次的词不再出现初识题，但未完成的组内巩固仍可能出现', () => {
+    const words = [makeWord('w1'), makeWord('w2'), makeWord('w3')];
+    const plan = makePlan({ newWordIds: ['w1', 'w2', 'w3'] });
+    const date = '2026-12-16';
+    const answered = makeAnswer({
+      at: '2026-12-16T02:00:00.000Z',
+      date,
+      wordId: 'w1',
+      questionType: 'en-zh-choice',
+      roundId: planRoundId(date, 'plan-new', 'w1'),
+      grade: 3,
+      intent: 'plan-new',
+      phase: 'first',
+    });
+    const state = makeDerived([
+      makeWordState('w1', { answers: [answered] }),
+      makeWordState('w2'),
+      makeWordState('w3'),
+    ]);
+    const queue = buildLearningSessionQueue({ words, state, plan, date });
+    expect(queue.some((i) => i.wordId === 'w1' && i.phase === 'first')).toBe(false);
+    expect(queue.some((i) => i.wordId === 'w1' && i.phase === 'practice')).toBe(true);
+    expect(queue.filter((i) => i.intent === 'plan-new')).toHaveLength(2);
+  });
+});
+
+describe('题型选择', () => {
+  it('没有主动回忆证据时先考回忆', () => {
+    const word = makeWord('w1');
+    const ws = makeWordState('w1', { activeRecallCorrectDates: [], spellingCorrectDates: [] });
+    expect(chooseReviewQuestionType(word, ws, '2026-12-16', 'seed')).toBe('recall');
+  });
+
+  it('主动回忆达标后优先推进独立拼写，拼写日期达标后再混合', () => {
+    const word = makeWord('w1');
+    const needsSpelling = makeWordState('w1', {
+      activeRecallCorrectDates: ['2026-12-10'],
+      spellingCorrectDates: [],
+    });
+    expect(chooseReviewQuestionType(word, needsSpelling, '2026-12-16', 'seed')).toBe('spelling');
+    const mixed = makeWordState('w1', {
+      activeRecallCorrectDates: ['2026-12-10', '2026-12-11'],
+      spellingCorrectDates: ['2026-12-12', '2026-12-13'],
+    });
+    expect(['spelling', 'recall', 'zh-en-choice']).toContain(
+      chooseReviewQuestionType(word, mixed, '2026-12-16', 'seed'),
+    );
+  });
+
+  it('不可拼写的短语不会被安排拼写题，并按回忆证据推进', () => {
+    const phrase = makeWord('p1', { kind: 'phrase', spellable: false });
+    const early = makeWordState('p1', { activeRecallCorrectDates: [] });
+    expect(chooseReviewQuestionType(phrase, early, '2026-12-16', 'seed')).toBe('recall');
+    const later = makeWordState('p1', {
+      activeRecallCorrectDates: ['2026-12-10', '2026-12-11'],
+    });
+    expect(['recall', 'zh-en-choice']).toContain(
+      chooseReviewQuestionType(phrase, later, '2026-12-16', 'seed'),
+    );
+  });
+
+  it('最近错因会调整下次题型', () => {
+    const word = makeWord('w1');
+    const mixedEvidence = {
+      activeRecallCorrectDates: ['2026-12-10', '2026-12-11'],
+      spellingCorrectDates: ['2026-12-12', '2026-12-13'],
+    };
+    const meaning = makeWordState('w1', {
+      ...mixedEvidence,
+      activeWrong: true,
+      recentMistakeType: 'meaning',
+    });
+    expect(chooseReviewQuestionType(word, meaning, '2026-12-16', 'seed')).toBe('recall');
+    const spelling = makeWordState('w1', {
+      ...mixedEvidence,
+      activeWrong: true,
+      recentMistakeType: 'spelling',
+    });
+    expect(chooseReviewQuestionType(word, spelling, '2026-12-16', 'seed')).toBe('spelling');
+  });
+});
+
+describe('题目生成', () => {
+  it('英译中和中译英选择题都有四个不重复选项，并包含正确答案', () => {
+    const words = [
+      makeWord('w1', { word: 'alpha', definition: 'n. 苹果' }),
+      makeWord('w2', { word: 'bravo', definition: 'n. 香蕉' }),
+      makeWord('w3', { word: 'charlie', definition: 'n. 橙子' }),
+      makeWord('w4', { word: 'delta', definition: 'n. 葡萄' }),
+      makeWord('w5', { word: 'echo', definition: 'n. 西瓜' }),
+    ];
+    const target = words[0];
+    const enZh = buildQuestion(target, item({ questionType: 'en-zh-choice' }), words);
+    expect(enZh.type).toBe('en-zh-choice');
+    expect(new Set(enZh.choices).size).toBe(4);
+    expect(enZh.choices).toContain(target.definition);
+    expect(enZh.answer).toBe(target.definition);
+    expect(enZh.choices[enZh.answerIndex]).toBe(target.definition);
+
+    const zhEn = buildQuestion(
+      target,
+      item({ questionType: 'zh-en-choice', roundId: 'round-2' }),
+      words,
+    );
+    expect(zhEn.type).toBe('zh-en-choice');
+    expect(new Set(zhEn.choices).size).toBe(4);
+    expect(zhEn.choices).toContain(target.word);
+    expect(zhEn.answerIndex).toBeGreaterThanOrEqual(0);
+    expect(zhEn.choices[zhEn.answerIndex]).toBe(target.word);
+  });
+
+  it('回忆、拼写题不包含选项；选择题题干与答案正确', () => {
+    const word = makeWord('w1', { word: 'alpha', answer: 'alpha', definition: 'n. 苹果' });
+    const recall = buildQuestion(word, item({ questionType: 'recall' }), [word]);
+    expect(recall.choices).toEqual([]);
+    expect(recall.prompt).toBe('alpha');
+    expect(recall.answer).toBe('n. 苹果');
+    const spelling = buildQuestion(word, item({ questionType: 'spelling' }), [word]);
+    expect(spelling.choices).toEqual([]);
+    expect(spelling.prompt).toBe('n. 苹果');
+    expect(spelling.answer).toBe('alpha');
+  });
+});

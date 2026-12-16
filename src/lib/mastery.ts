@@ -133,16 +133,6 @@ export function computeMastery(answers: readonly AnswerEvent[]): MasteryResult {
       level = nextLevel;
     }
   }
-  if (level === 0 && sorted.length > 0) {
-    // 仅有纠错记录等情况：仍视为已经接触过。
-    level = 1;
-    history.push({
-      at: sorted[0].at,
-      level: 1,
-      reason: '建立学习记录',
-    });
-  }
-
   // 最近一次 Again 后重新累计等级相关证据；注意 windowEvents 本身只包含该词在最后一次
   // Again 之后出现的证据性作答（Again 事件本身不在窗口内）。
   const windowQuality = windowEvents.filter(isQualityCorrect);
