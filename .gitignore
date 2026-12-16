@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+.vite/
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.local
+.env.*.local
+# 私有存档、导出的学习数据、令牌不得进入公开仓库
+*.token
+saves/
+private/

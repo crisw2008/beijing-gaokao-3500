@@ -1,0 +1,548 @@
+import {
+  NEW_WORDS_PER_GROUP,
+  PLAN_RETRY_GAP,
+} from './constants';
+import { hashPick, hashString, seededShuffle, uuid } from './hash';
+import { isEvidenceAnswer } from './mastery';
+import { planRoundId, practiceRoundId } from './rounds';
+import { schedulerSnapshot } from './scheduler';
+import { localDateKey } from './time';
+import type {
+  AnswerEvent,
+  AppEvent,
+  DerivedProfile,
+  Grade,
+  LearnItem,
+  LearnSession,
+  LearningSettings,
+  PlanGeneratedEvent,
+  QuestionSnapshot,
+  QuestionType,
+  SchedulerSnapshot,
+  Word,
+  WordState,
+} from './types';
+
+// ---------------------------------------------------------------------------
+// 每日计划
+// ---------------------------------------------------------------------------
+
+export interface PlanPayload {
+  date: string;
+  targetNew: number;
+  newWordIds: string[];
+  reviewWordIds: string[];
+  reviewRemaining: number;
+  config: SchedulerSnapshot;
+}
+
+export async function buildPlanPayload(
+  words: Word[],
+  state: DerivedProfile,
+  settings: LearningSettings,
+  date = localDateKey(),
+): Promise<PlanPayload> {
+  const endToday = Date.parse(`${date}T00:00:00+08:00`) + 86_400_000;
+
+  const unlearned = words
+    .filter((w) => !state.wordStates.get(w.id)?.introduced)
+    .sort((a, b) => a.order - b.order);
+  const targetNew = Math.min(Math.max(0, settings.dailyNewTarget), unlearned.length);
+  const newWordIds = unlearned.slice(0, targetNew).map((w) => w.id);
+
+  const due = [...state.wordStates.values()]
+    .filter((ws) => ws.introduced && ws.dueAt && Date.parse(ws.dueAt) <= endToday)
+    .sort((a, b) => {
+      const ra = a.retrievability ?? 1;
+      const rb = b.retrievability ?? 1;
+      if (Math.abs(ra - rb) > 1e-6) return ra - rb;
+      return Date.parse(a.dueAt || '0') - Date.parse(b.dueAt || '0');
+    });
+  const reviewWordIds = due.slice(0, Math.max(0, settings.reviewLimit)).map((ws) => ws.wordId);
+  return {
+    date,
+    targetNew,
+    newWordIds,
+    reviewWordIds,
+    reviewRemaining: Math.max(0, due.length - reviewWordIds.length),
+    config: await schedulerSnapshot(settings.desiredRetention),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 题型选择
+// ---------------------------------------------------------------------------
+
+function reviewSeed(word: Word, ws: WordState, date: string): string {
+  return `${date}|${word.id}|${ws.effectiveReviews.length}|${ws.level}`;
+}
+
+export function chooseReviewQuestionType(
+  word: Word,
+  ws: WordState,
+  date: string,
+  seedOverride?: string,
+): QuestionType {
+  const seed = seedOverride ?? reviewSeed(word, ws, date);
+
+  if (ws.activeWrong) {
+    if (ws.recentMistakeType === 'spelling' && word.spellable) return 'spelling';
+    if (ws.recentMistakeType === 'meaning') return 'recall';
+  }
+
+  if (!word.spellable) {
+    if (ws.activeRecallCorrectDates.length < 2) return 'recall';
+    return hashPick<QuestionType>(['recall', 'zh-en-choice'], `${seed}|unspellable`);
+  }
+
+  // L2 需要主动回忆；L3 需要两个不同日期的独立拼写；L4 需要两次主动回忆日期。
+  if (ws.activeRecallCorrectDates.length === 0) return 'recall';
+  if (ws.spellingCorrectDates.length < 2) return 'spelling';
+  if (ws.activeRecallCorrectDates.length < 2) return 'recall';
+  return hashPick<QuestionType>(
+    ['spelling', 'recall', 'zh-en-choice', 'spelling', 'recall'],
+    `${seed}|mixed`,
+  );
+}
+
+export function chooseRetryType(word: Word, original: QuestionType): QuestionType {
+  if (original === 'en-zh-choice') return 'recall';
+  if (original === 'recall') return 'en-zh-choice';
+  if (original === 'zh-en-choice') return word.spellable ? 'spelling' : 'recall';
+  if (original === 'spelling') return 'zh-en-choice';
+  return 'recall';
+}
+
+// ---------------------------------------------------------------------------
+// 会话队列
+// ---------------------------------------------------------------------------
+
+export interface SessionBuildInput {
+  words: Word[];
+  state: DerivedProfile;
+  plan: PlanGeneratedEvent;
+  date: string;
+}
+
+export function buildLearningSessionQueue(input: SessionBuildInput): LearnItem[] {
+  const { words, state, plan, date } = input;
+  const wordById = new Map(words.map((w) => [w.id, w]));
+  const queue: LearnItem[] = [];
+
+  const doneEffective = new Set<string>();
+  const doneAnyRound = new Set<string>();
+  for (const ws of state.wordStates.values()) {
+    for (const e of ws.answers) {
+      if (e.effective) doneEffective.add(e.roundId);
+      if (e.phase !== 'retry') doneAnyRound.add(e.roundId);
+    }
+  }
+
+  const makeReviewItem = (word: Word): LearnItem => {
+    const ws = state.wordStates.get(word.id);
+    return {
+      id: uuid(),
+      wordId: word.id,
+      intent: 'plan-review',
+      phase: 'first',
+      roundId: planRoundId(date, 'plan-review', word.id),
+      questionType: ws ? chooseReviewQuestionType(word, ws, date) : 'recall',
+      mode: 'question',
+      originalType: undefined,
+    };
+  };
+
+  for (const id of plan.reviewWordIds) {
+    const word = wordById.get(id);
+    if (!word) continue;
+    if (doneEffective.has(planRoundId(date, 'plan-review', id))) continue;
+    queue.push(makeReviewItem(word));
+  }
+
+  const groups: string[][] = [];
+  for (let i = 0; i < plan.newWordIds.length; i += NEW_WORDS_PER_GROUP) {
+    groups.push(plan.newWordIds.slice(i, i + NEW_WORDS_PER_GROUP));
+  }
+
+  groups.forEach((group, index) => {
+    const groupNo = index + 1;
+    for (const id of group) {
+      const word = wordById.get(id);
+      if (!word) continue;
+      const roundId = planRoundId(date, 'plan-new', id);
+      if (doneEffective.has(roundId)) continue;
+      queue.push({
+        id: uuid(),
+        wordId: id,
+        intent: 'plan-new',
+        phase: 'first',
+        roundId,
+        questionType: 'en-zh-choice',
+        mode: 'learn',
+        group: groupNo,
+      });
+    }
+    for (const id of group) {
+      const word = wordById.get(id);
+      if (!word) continue;
+      const roundId = practiceRoundId(date, id, groupNo);
+      if (doneAnyRound.has(roundId)) continue;
+      queue.push({
+        id: uuid(),
+        wordId: id,
+        intent: 'practice',
+        phase: 'practice',
+        roundId,
+        questionType: 'recall',
+        mode: 'question',
+        group: groupNo,
+      });
+    }
+  });
+
+  return queue;
+}
+
+export function makeRetryItem(
+  original: LearnItem,
+  word: Word,
+  originalType: QuestionType,
+): LearnItem {
+  return {
+    id: uuid(),
+    wordId: original.wordId,
+    intent: original.intent,
+    phase: 'retry',
+    roundId: original.roundId,
+    questionType: chooseRetryType(word, originalType),
+    mode: 'question',
+    group: original.group,
+    originalType,
+  };
+}
+
+export function retryInsertIndex(queueLength: number): number {
+  return Math.min(PLAN_RETRY_GAP, Math.max(0, queueLength));
+}
+
+// ---------------------------------------------------------------------------
+// 题目生成
+// ---------------------------------------------------------------------------
+
+const STOP_CHARS = new Set(['的', '地', '得', '了', '和', '与', '及', '或', '等']);
+
+function cjkSet(text: string): Set<string> {
+  const set = new Set<string>();
+  for (const ch of text) {
+    if (/[\u4e00-\u9fff]/.test(ch) && !STOP_CHARS.has(ch)) set.add(ch);
+  }
+  return set;
+}
+
+function stripPosAndParens(text: string): string {
+  let t = text;
+  t = t.replace(/\([^)]*\)/g, ' ');
+  t = t.replace(/（[^）]*）/g, ' ');
+  t = t.replace(
+    /(?:modal\s*v|interj|prep|conj|pron|adj|adv|aux|num|art|int|vt|vi|n|v|a|ad|abbr)\./gi,
+    ' ',
+  );
+  t = t.replace(/[A-Za-z0-9]/g, ' ');
+  return t;
+}
+
+function definitionsTooSimilar(a: string, b: string): boolean {
+  const ca = cjkSet(stripPosAndParens(a));
+  const cb = cjkSet(stripPosAndParens(b));
+  if (ca.size === 0 || cb.size === 0) return false;
+  let inter = 0;
+  for (const ch of ca) if (cb.has(ch)) inter += 1;
+  if (inter === 0) return false;
+  const targetCoverage = inter / ca.size;
+  const jaccard = inter / (ca.size + cb.size - inter);
+  return targetCoverage >= 0.85 || jaccard >= 0.65;
+}
+
+function compact(text: string): string {
+  return text.toLowerCase().replace(/[\s\-_.,;:!?'"()（）]/g, '');
+}
+
+function pickChoiceDistractors(
+  target: Word,
+  allWords: Word[],
+  mode: 'definition' | 'word',
+  seed: string,
+): string[] {
+  const chosen: string[] = [];
+  const targetKey = target.word.toLowerCase();
+  const shuffled = seededShuffle(allWords, seed);
+
+  const tryAdd = (word: Word, strict: boolean): boolean => {
+    if (word.id === target.id) return false;
+    if (mode === 'definition') {
+      if (!word.definition.trim()) return false;
+      const c = compact(word.definition);
+      if (chosen.some((x) => compact(x) === c)) return false;
+      if (strict && definitionsTooSimilar(target.definition, word.definition)) return false;
+      chosen.push(word.definition);
+      return true;
+    }
+    if (!word.word.trim()) return false;
+    if (word.word.toLowerCase() === targetKey) return false;
+    if (chosen.some((x) => compact(x) === compact(word.word))) return false;
+    if (strict && definitionsTooSimilar(target.definition, word.definition)) return false;
+    chosen.push(word.word);
+    return true;
+  };
+
+  for (const strict of [true, false]) {
+    for (const word of shuffled) {
+      if (chosen.length >= 3) break;
+      tryAdd(word, strict);
+    }
+    if (chosen.length >= 3) break;
+  }
+  // 极端兜底：即使有同义风险，也补足三个不同词
+  if (chosen.length < 3) {
+    for (const word of shuffled) {
+      if (chosen.length >= 3) break;
+      const text = mode === 'definition' ? word.definition : word.word;
+      if (!text || word.id === target.id) continue;
+      if (chosen.includes(text)) continue;
+      chosen.push(text);
+    }
+  }
+  return chosen.slice(0, 3);
+}
+
+export function buildQuestion(target: Word, item: LearnItem, allWords: Word[]): QuestionSnapshot {
+  const seed = `${item.roundId}|${item.questionType}|${item.phase}`;
+
+  if (item.questionType === 'en-zh-choice') {
+    const distractors = pickChoiceDistractors(target, allWords, 'definition', seed);
+    const options = seededShuffle([target.definition, ...distractors], `${seed}|shuffle`);
+    return {
+      type: item.questionType,
+      prompt: target.word,
+      choices: options,
+      answer: target.definition,
+      answerIndex: options.indexOf(target.definition),
+    };
+  }
+
+  if (item.questionType === 'zh-en-choice') {
+    const distractors = pickChoiceDistractors(target, allWords, 'word', seed);
+    const options = seededShuffle([target.word, ...distractors], `${seed}|shuffle`);
+    return {
+      type: item.questionType,
+      prompt: target.definition,
+      choices: options,
+      answer: target.word,
+      answerIndex: options.indexOf(target.word),
+    };
+  }
+
+  if (item.questionType === 'recall') {
+    return {
+      type: 'recall',
+      prompt: target.word,
+      choices: [],
+      answer: target.definition,
+      answerIndex: -1,
+    };
+  }
+
+  if (item.questionType === 'spelling') {
+    return {
+      type: 'spelling',
+      prompt: target.definition,
+      choices: [],
+      answer: target.answer,
+      answerIndex: -1,
+    };
+  }
+
+  if (item.questionType === 'cloze') {
+    return {
+      type: 'cloze',
+      prompt: target.definition,
+      choices: [],
+      answer: target.answer,
+      answerIndex: -1,
+    };
+  }
+
+  // confusable 暂未启用时回退到回忆题
+  return {
+    type: 'recall',
+    prompt: target.word,
+    choices: [],
+    answer: target.definition,
+    answerIndex: -1,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 作答判定
+// ---------------------------------------------------------------------------
+
+export interface Evaluation {
+  correct: boolean;
+  grade: Grade | null;
+  independent: boolean;
+  selfAssessed: boolean;
+  hintUsed: boolean;
+}
+
+function normalizeSpellingInput(value: string): string {
+  return (value || '').normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+function compactSpelling(value: string): string {
+  return normalizeSpellingInput(value).toLowerCase().replace(/[\s\-_.,;:!?'"()（）]/g, '');
+}
+
+export function acceptedSpellings(word: Word): string[] {
+  return [word.answer, ...word.aliases].map((x) => x.trim()).filter(Boolean);
+}
+
+export function isSpellingAccepted(word: Word, input: string): boolean {
+  const user = normalizeSpellingInput(input);
+  if (!user) return false;
+  const candidates = acceptedSpellings(word);
+  for (const candidate of candidates) {
+    if (word.caseSensitive) {
+      if (user === candidate) return true;
+      if (compactSpelling(user) === compactSpelling(candidate)) return true;
+    } else {
+      if (user.toLowerCase() === candidate.toLowerCase()) return true;
+      if (compactSpelling(user) === compactSpelling(candidate)) return true;
+    }
+  }
+  return false;
+}
+
+export function evaluateObjective(
+  question: QuestionSnapshot,
+  response: string,
+  hintUsed = false,
+): Evaluation {
+  const correct = response === question.answer;
+  const grade: Grade = correct ? (hintUsed ? 2 : 3) : 1;
+  return {
+    correct,
+    grade,
+    independent: correct && !hintUsed,
+    selfAssessed: false,
+    hintUsed,
+  };
+}
+
+export function evaluateRecall(rating: Grade): Evaluation {
+  return {
+    correct: rating >= 2,
+    grade: rating,
+    independent: rating >= 3,
+    selfAssessed: true,
+    hintUsed: false,
+  };
+}
+
+export function evaluateSpelling(word: Word, response: string, hintUsed: boolean): Evaluation {
+  const correct = isSpellingAccepted(word, response);
+  const grade: Grade = correct ? (hintUsed ? 2 : 3) : 1;
+  return {
+    correct,
+    grade,
+    independent: correct && !hintUsed,
+    selfAssessed: false,
+    hintUsed,
+  };
+}
+
+export function evaluateResponse(
+  word: Word,
+  question: QuestionSnapshot,
+  response: string,
+  options: { hintUsed?: boolean; recallRating?: Grade } = {},
+): Evaluation {
+  if (question.type === 'recall') {
+    if (!options.recallRating) throw new Error('recall 需要自评分数');
+    return evaluateRecall(options.recallRating);
+  }
+  if (question.type === 'spelling') {
+    return evaluateSpelling(word, response, Boolean(options.hintUsed));
+  }
+  return evaluateObjective(question, response, Boolean(options.hintUsed));
+}
+
+export function isRetryWorthy(evaluation: Evaluation, phase: string, grade: Grade | null): boolean {
+  if (phase === 'retry') return false;
+  if (!evaluation.correct) return true;
+  if (evaluation.hintUsed) return true;
+  if (grade === 1 || grade === 2) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 学习会话
+// ---------------------------------------------------------------------------
+
+export function sessionIsActive(session: LearnSession | null | undefined, date: string): boolean {
+  return Boolean(session && session.date === date && session.queue.length > 0);
+}
+
+// 把新词初识题和复习题保持在同一个明确的状态集合里，避免 UI 误用
+export function isFormalItem(item: LearnItem): boolean {
+  return item.phase === 'first';
+}
+
+export function itemWordId(item: LearnItem): string {
+  return item.wordId;
+}
+
+// ---------------------------------------------------------------------------
+// 拼写反馈（V1：给出可信的正确拼写与粗略错误分类）
+// ---------------------------------------------------------------------------
+
+function isSubsequence(short: string, long: string): boolean {
+  let i = 0;
+  for (const ch of long) {
+    if (i < short.length && ch === short[i]) i += 1;
+  }
+  return i === short.length;
+}
+
+export function spellingIssues(correct: string, user: string): string[] {
+  const c = compactSpelling(correct);
+  const u = compactSpelling(user);
+  if (!u || u === c) return [];
+  if (u === c) return [];
+  const issues: string[] = [];
+  if (u.length < c.length && isSubsequence(u, c)) issues.push('遗漏字母');
+  if (u.length > c.length && isSubsequence(c, u)) issues.push('多写字母');
+  if (u.length === c.length) {
+    let mismatches = 0;
+    for (let i = 0; i < c.length; i += 1) if (c[i] !== u[i]) mismatches += 1;
+    if (mismatches === 2) issues.push('字母顺序或替换有误');
+    else if (mismatches > 0) issues.push('字母替换有误');
+  }
+  if (issues.length === 0) issues.push('拼写与目标词不一致');
+  return issues;
+}
+
+export function questionSeedForDisplay(item: LearnItem): string {
+  return `${item.roundId}|${item.questionType}|${item.phase}`;
+}
+
+export function definitionCjkKey(def: string): string {
+  return [...cjkSet(stripPosAndParens(def))].sort().join('');
+}
+
+export function wordHashForType(wordId: string, seed: string): number {
+  return hashString(`${wordId}|${seed}`);
+}
+
+export function unusedEventGuard(event: AppEvent): boolean {
+  return event.type === 'answer.recorded' && isEvidenceAnswer(event as AnswerEvent);
+}

@@ -1,0 +1,216 @@
+import React, { useMemo } from 'react';
+import { APP_NAME } from '../lib/constants';
+import type { DaySummary, WordMeta } from '../lib/types';
+import type { StoreSnapshot } from '../lib/profileStore';
+import { formatDuration, formatFullDate } from '../lib/time';
+import {
+  Icon,
+  ProgressBar,
+  Spinner,
+  SyncChip,
+} from '../ui/shared';
+
+export interface HomePageProps {
+  snapshot: StoreSnapshot;
+  meta: WordMeta;
+  starting: boolean;
+  onStart: () => void;
+  onSync: () => void;
+}
+
+export function HomePage({
+  snapshot,
+  meta,
+  starting,
+  onStart,
+  onSync,
+}: HomePageProps): React.ReactElement {
+  const derived = snapshot.derived;
+  const wrongCount = useMemo(() => {
+    if (!derived) return 0;
+    let count = 0;
+    for (const ws of derived.wordStates.values()) if (ws.activeWrong) count += 1;
+    return count;
+  }, [derived]);
+
+  if (!derived) {
+    return (
+      <main className="page home-page">
+        <Spinner label="正在准备学习状态…" />
+      </main>
+    );
+  }
+
+  const progress = derived.todayProgress;
+  const sessionActive = Boolean(snapshot.session && snapshot.session.queue.length > 0);
+  const planComplete = Boolean(progress?.isComplete);
+  const started = Boolean(progress && progress.newDone + progress.reviewDone > 0);
+  const todaySummary: DaySummary | undefined = derived.days.get(derived.today);
+
+  const total = Math.max(1, derived.totalWords);
+  const learnedPercent = (derived.totalLearned / total) * 100;
+  const masteredPercent = (derived.totalMastered / total) * 100;
+  const newTotal = progress?.newTotal ?? snapshot.settings.dailyNewTarget;
+  const newDone = progress?.newDone ?? 0;
+  const reviewTotal = progress?.reviewTotal ?? 0;
+  const reviewDone = progress?.reviewDone ?? 0;
+  const newOf = Math.max(1, newTotal);
+  const reviewOf = Math.max(1, reviewTotal);
+
+  const ctaLabel = sessionActive
+    ? planComplete
+      ? '继续巩固'
+      : '继续学习'
+    : started
+      ? '继续学习'
+      : '开始学习';
+  const showCta = sessionActive || !planComplete;
+  const primaryDisabled = starting;
+
+  return (
+    <main className="page home-page">
+      <header className="home-top">
+        <div className="wordmark" aria-label={APP_NAME}>
+          <span className="wordmark-glyph" aria-hidden="true">
+            词
+          </span>
+          <span>
+            <span className="wordmark-name">{APP_NAME}</span>
+            <span className="wordmark-sub">高考英语词汇</span>
+          </span>
+        </div>
+        <SyncChip sync={snapshot.sync} onClick={onSync} compact />
+      </header>
+
+      <section className="home-hero">
+        <p className="eyebrow">{formatFullDate(derived.today)}</p>
+        <h1>今日学习</h1>
+        <p className="home-lead">
+          先按计划复习到期词，再认识几个新词。每次只做眼前这一小步。
+        </p>
+        <p className="source-line">
+          {meta.title} · 共 {derived.totalWords.toLocaleString('zh-CN')} 条（{meta.counts.words}{' '}
+          个单词，{meta.counts.phrases} 个短语）
+        </p>
+      </section>
+
+      {snapshot.sync.state === 'error' ? (
+        <div className="alert danger sync-alert" role="alert">
+          <span>{snapshot.sync.lastError || '存档同步失败。'}</span>
+          <button type="button" className="btn btn-small" onClick={onSync}>
+            重试同步
+          </button>
+        </div>
+      ) : null}
+
+      <section className="card plan-card">
+        <div className="card-heading">
+          <div>
+            <h2>今日计划</h2>
+            <p className="muted small">
+              {progress
+                ? '按北京时间生成的当日计划；中途退出也可以继续。'
+                : '还没有生成今天的计划，点击下方按钮开始。'}
+            </p>
+          </div>
+          {planComplete && !sessionActive ? (
+            <span className="tag success">
+              <Icon name="check" size={14} /> 已完成
+            </span>
+          ) : null}
+        </div>
+
+        <div className="plan-rows">
+          <div className="plan-row">
+            <div className="plan-row-top">
+              <span className="plan-label">新词</span>
+              <span className="plan-count">
+                {newDone} <span className="muted">/ {newTotal}</span>
+              </span>
+            </div>
+            <ProgressBar
+              value={(Math.min(newDone, newTotal) / newOf) * 100}
+              label="新词进度"
+            />
+          </div>
+          <div className="plan-row">
+            <div className="plan-row-top">
+              <span className="plan-label">复习</span>
+              <span className="plan-count">
+                {reviewDone} <span className="muted">/ {reviewTotal}</span>
+              </span>
+            </div>
+            <ProgressBar
+              value={reviewTotal === 0 ? 0 : (Math.min(reviewDone, reviewTotal) / reviewOf) * 100}
+              label="复习进度"
+            />
+          </div>
+        </div>
+
+        <div className="plan-meta">
+          <span>
+            当前到期 <strong>{derived.dueToday}</strong>
+            {derived.dueOverdue > 0 ? `（其中逾期 ${derived.dueOverdue}）` : ''}
+          </span>
+          {todaySummary && todaySummary.effectiveMs > 0 ? (
+            <span>今日已学 {formatDuration(todaySummary.effectiveMs)}</span>
+          ) : null}
+        </div>
+
+        <div className="plan-cta">
+          {showCta ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={onStart}
+              disabled={primaryDisabled}
+            >
+              {starting ? <Spinner label={ctaLabel} /> : ctaLabel}
+              {starting ? null : <Icon name="arrow-right" size={18} />}
+            </button>
+          ) : (
+            <div className="completion-state" role="status">
+              <span className="completion-mark" aria-hidden="true">
+                <Icon name="check" size={18} />
+              </span>
+              <div>
+                <strong>今天的学习已经完成</strong>
+                <small>可以在「词库」回看错词，或在「统计」查看近期状态。</small>
+              </div>
+            </div>
+          )}
+          {sessionActive && planComplete ? (
+            <p className="muted small plan-hint">还有巩固练习或错词重测没有完成。</p>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="overview-grid">
+        <div className="card metric-card">
+          <span className="metric-label">已学习</span>
+          <span className="metric-value">{derived.totalLearned.toLocaleString('zh-CN')}</span>
+          <span className="metric-sub">/ {derived.totalWords.toLocaleString('zh-CN')} 条</span>
+          <ProgressBar value={learnedPercent} label="已学习进度" />
+        </div>
+        <div className="card metric-card">
+          <span className="metric-label">已掌握</span>
+          <span className="metric-value">{derived.totalMastered.toLocaleString('zh-CN')}</span>
+          <span className="metric-sub">L3 及以上</span>
+          <ProgressBar value={masteredPercent} label="已掌握进度" tone="success" />
+        </div>
+        <div className="card metric-card">
+          <span className="metric-label">错词</span>
+          <span className="metric-value">{wrongCount.toLocaleString('zh-CN')}</span>
+          <span className="metric-sub">需要再遇见几次</span>
+          <div className="metric-foot muted small">在词库中查看全部</div>
+        </div>
+      </section>
+
+      <p className="home-foot muted small">
+        每日新词目标 {snapshot.settings.dailyNewTarget} · 复习上限{' '}
+        {snapshot.settings.reviewLimit} · 目标保留率{' '}
+        {Math.round(snapshot.settings.desiredRetention * 100)}%
+      </p>
+    </main>
+  );
+}

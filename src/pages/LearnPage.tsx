@@ -1,0 +1,748 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { GRADE_LABEL, LEVEL_LABEL } from '../lib/constants';
+import type { ProfileStore, SubmitAnswerResult } from '../lib/profileStore';
+import { buildQuestion, spellingIssues } from '../lib/study';
+import { formatDuration } from '../lib/time';
+import type {
+  Grade,
+  LearnItem,
+  QuestionSnapshot,
+  Word,
+} from '../lib/types';
+import { Definition, Icon, Phonetic, ProgressBar, Spinner, SyncChip } from '../ui/shared';
+
+type Stage = 'card' | 'question' | 'feedback' | 'summary';
+
+export interface LearnPageProps {
+  store: ProfileStore;
+  snapshot: ReturnType<ProfileStore['getSnapshot']>;
+  words: Word[];
+  onExit: () => void;
+}
+
+function accuracy(correct: number, attempts: number): string {
+  if (attempts <= 0) return '—';
+  return `${Math.round((correct / attempts) * 100)}%`;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function questionContext(item: LearnItem): string {
+  if (item.phase === 'retry') return '错词重测';
+  if (item.intent === 'plan-review') return '到期复习';
+  if (item.intent === 'plan-new') return `新词 · 第 ${item.group ?? 1} 组`;
+  if (item.intent === 'practice') return `组内巩固 · 第 ${item.group ?? 1} 组`;
+  if (item.intent === 'extra-new') return '加练新词';
+  if (item.intent === 'test') return '测试';
+  return '练习';
+}
+
+function firstLetterHint(word: Word): string {
+  const answer = word.answer || word.word;
+  const first = answer.trim()[0] || '';
+  return `首字母「${first}」 · ${answer.length} 个字符`;
+}
+
+function feedbackTone(result: SubmitAnswerResult): 'ok' | 'warn' | 'bad' {
+  if (!result.correct) return 'bad';
+  if (result.hintUsed || result.grade === 2) return 'warn';
+  return 'ok';
+}
+
+function feedbackTitle(result: SubmitAnswerResult): string {
+  if (!result.correct) return result.selfAssessed ? '这次没想起来' : '这次没答对';
+  if (result.hintUsed) return '答对了，使用了提示';
+  if (result.grade === 2) return result.selfAssessed ? '想起来了一点，还不够熟' : '答对了，但有些吃力';
+  if (result.grade === 4) return '很熟，答得轻松';
+  return '回答正确';
+}
+
+export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): React.ReactElement {
+  const initialItem = store.getCurrentItem();
+  const initialWord = initialItem ? snapshot.wordById.get(initialItem.wordId) : undefined;
+  const initialQuestion =
+    initialItem && initialItem.mode !== 'learn' && initialWord
+      ? buildQuestion(initialWord, initialItem, words)
+      : null;
+
+  const [item, setItem] = useState<LearnItem | null>(initialItem);
+  const [stage, setStage] = useState<Stage>(
+    initialItem ? (initialItem.mode === 'learn' ? 'card' : 'question') : 'summary',
+  );
+  const [question, setQuestion] = useState<QuestionSnapshot | null>(initialQuestion);
+  const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
+  const [textAnswer, setTextAnswer] = useState('');
+  const [hintUsed, setHintUsed] = useState(false);
+  const [showHint, setShowHint] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<SubmitAnswerResult | null>(null);
+  const [submittedResponse, setSubmittedResponse] = useState('');
+  const [hasNext, setHasNext] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const startedAtRef = useRef(performance.now());
+  const inputRef = useRef<HTMLInputElement>(null);
+  const continueRef = useRef<HTMLButtonElement>(null);
+
+  const word = item ? snapshot.wordById.get(item.wordId) : undefined;
+  const derived = snapshot.derived;
+  const progress = derived?.todayProgress;
+  const summary = derived ? derived.days.get(derived.today) : undefined;
+
+  const resetQuestionState = useCallback(() => {
+    setSelectedChoice(null);
+    setTextAnswer('');
+    setHintUsed(false);
+    setShowHint(false);
+    setSubmittedResponse('');
+    setFeedback(null);
+    setActionError(null);
+    setHasNext(false);
+  }, []);
+
+  const startQuestion = useCallback(
+    (nextItem: LearnItem): boolean => {
+      const nextWord = snapshot.wordById.get(nextItem.wordId);
+      if (!nextWord) {
+        setQuestion(null);
+        setActionError('找不到这道题对应的词条，请返回首页后重试。');
+        return false;
+      }
+      setQuestion(buildQuestion(nextWord, nextItem, words));
+      resetQuestionState();
+      setStage('question');
+      setItem(nextItem);
+      return true;
+    },
+    [resetQuestionState, snapshot.wordById, words],
+  );
+
+  useEffect(() => {
+    if (stage === 'question') startedAtRef.current = performance.now();
+  }, [stage, item?.id]);
+
+  const handleCardContinue = useCallback(() => {
+    if (!item) return;
+    startQuestion(item);
+  }, [item, startQuestion]);
+
+  const openFeedback = useCallback((result: SubmitAnswerResult) => {
+    setFeedback(result);
+    setHasNext(Boolean(store.getCurrentItem()));
+    setStage('feedback');
+  }, [store]);
+
+  const handleNext = useCallback(() => {
+    const next = store.getCurrentItem();
+    if (!next) {
+      setItem(null);
+      setQuestion(null);
+      setFeedback(null);
+      setHasNext(false);
+      setStage('summary');
+      return;
+    }
+    startQuestion(next);
+  }, [startQuestion, store]);
+
+  const submitCurrent = useCallback(
+    async (
+      response: string,
+      opts: { recallRating?: Grade; recallResponse?: string; responseForDisplay?: string } = {},
+    ) => {
+      if (!item || !question || submitting) return;
+      setSubmitting(true);
+      setActionError(null);
+      try {
+        const result = await store.submitAnswer(item, question, response, {
+          hintUsed,
+          recallRating: opts.recallRating,
+          recallResponse: opts.recallResponse,
+          durationMs: performance.now() - startedAtRef.current,
+        });
+        setSubmittedResponse(opts.responseForDisplay ?? response);
+        openFeedback(result);
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : '记录作答时出错，请稍后重试。');
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [hintUsed, item, openFeedback, question, store, submitting],
+  );
+
+  const handleRecall = useCallback(
+    (rating: Grade) => {
+      if (submitting) return;
+      void submitCurrent('', {
+        recallRating: rating,
+        recallResponse: GRADE_LABEL[rating],
+        responseForDisplay: GRADE_LABEL[rating],
+      });
+    },
+    [submitCurrent, submitting],
+  );
+
+  const handleChoiceSubmit = useCallback(() => {
+    if (!question || selectedChoice === null || submitting) return;
+    const response = question.choices[selectedChoice];
+    void submitCurrent(response, { responseForDisplay: response });
+  }, [question, selectedChoice, submitCurrent, submitting]);
+
+  const handleSpellingSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!question || submitting) return;
+    const value = textAnswer.trim();
+    if (!value) return;
+    void submitCurrent(value, { responseForDisplay: value });
+  };
+
+  // 键盘操作：选项 1-4；Enter 提交/继续；自评题 1-4 直接评分。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target;
+      const editable = isEditableTarget(target);
+      const tag = target instanceof HTMLElement ? target.tagName : '';
+      if (editable) return;
+
+      if (stage === 'card' && event.key === 'Enter' && tag !== 'BUTTON' && tag !== 'A') {
+        event.preventDefault();
+        handleCardContinue();
+        return;
+      }
+
+      if (stage === 'question' && question) {
+        if (/^[1-4]$/.test(event.key)) {
+          const n = Number(event.key);
+          if (question.type === 'recall') {
+            event.preventDefault();
+            handleRecall(n as Grade);
+          } else if (question.choices.length >= n) {
+            event.preventDefault();
+            setSelectedChoice(n - 1);
+          }
+          return;
+        }
+        if (event.key === 'Enter') {
+          if (tag === 'BUTTON' || tag === 'A') return;
+          if (question.choices.length > 0 && selectedChoice !== null) {
+            event.preventDefault();
+            handleChoiceSubmit();
+          }
+        }
+        return;
+      }
+
+      if (stage === 'feedback' && event.key === 'Enter' && tag !== 'BUTTON' && tag !== 'A') {
+        event.preventDefault();
+        if (!submitting) handleNext();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleCardContinue, handleChoiceSubmit, handleNext, handleRecall, question, selectedChoice, stage, submitting]);
+
+  useEffect(() => {
+    if (stage === 'feedback') {
+      continueRef.current?.focus();
+    }
+  }, [stage, feedback]);
+
+  useEffect(() => {
+    if (stage === 'question' && question?.type === 'spelling') {
+      inputRef.current?.focus();
+    }
+  }, [stage, question?.type, item?.id]);
+
+  // 软键盘：用视口高度变化撑出底部留白，避免提交按钮被遮挡。
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => {
+      const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.documentElement.style.setProperty('--vv-inset', `${Math.round(inset)}px`);
+    };
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    update();
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+      document.documentElement.style.removeProperty('--vv-inset');
+    };
+  }, []);
+
+  const focusSpellingInput = () => {
+    window.setTimeout(() => {
+      inputRef.current?.scrollIntoView({
+        block: 'center',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      });
+    }, 160);
+  };
+
+  const totalPlan = progress ? progress.newTotal + progress.reviewTotal : 0;
+  const donePlan = progress ? progress.newDone + progress.reviewDone : 0;
+  const planPercent = totalPlan > 0 ? (donePlan / totalPlan) * 100 : 100;
+  const context = stage === 'summary' ? '学习小结' : item ? questionContext(item) : '学习';
+
+  if (stage === 'summary') {
+    const progressComplete = Boolean(progress?.isComplete);
+    const firstAccuracy = summary
+      ? accuracy(summary.firstObjectiveCorrect, summary.firstObjectiveAttempts)
+      : '—';
+    const spellingAccuracy = summary
+      ? accuracy(summary.spellingCorrect, summary.spellingAttempts)
+      : '—';
+    return (
+      <div className="learn-screen">
+        <header className="learn-top">
+          <div className="learn-top-inner">
+            <div className="learn-top-row">
+              <button type="button" className="icon-btn" onClick={onExit} aria-label="返回首页">
+                <Icon name="arrow-left" />
+              </button>
+              <div className="learn-top-title">
+                <span className="learn-top-kicker">词轴</span>
+                <span className="learn-top-label">学习小结</span>
+              </div>
+              <SyncChip sync={snapshot.sync} compact />
+            </div>
+          </div>
+        </header>
+        <main className="learn-main summary-main">
+          <section className="summary-hero">
+            <span className="summary-mark" aria-hidden="true">
+              <Icon name={progressComplete ? 'check' : 'book'} size={22} />
+            </span>
+            <p className="eyebrow">{derived?.today ? `${derived.today}` : ''}</p>
+            <h1>{progressComplete ? '今天的计划完成了' : '这一轮练习完成了'}</h1>
+            <p className="muted">
+              {progressComplete
+                ? '学习记录已经保存在本机，并会自动同步到你的 GitHub 私有存档。'
+                : '今日计划还有剩余内容，回到首页可以继续。'}
+            </p>
+          </section>
+
+          <section className="card summary-card">
+            <div className="summary-plan-head">
+              <h2>今日计划</h2>
+              <span className="muted small">
+                {donePlan} / {totalPlan} 项
+              </span>
+            </div>
+            <ProgressBar value={planPercent} label="今日计划完成度" />
+            <div className="summary-plan-grid">
+              <div>
+                <span className="metric-label">新词</span>
+                <strong>
+                  {progress?.newDone ?? 0}{' '}
+                  <span className="muted">/ {progress?.newTotal ?? 0}</span>
+                </strong>
+              </div>
+              <div>
+                <span className="metric-label">复习</span>
+                <strong>
+                  {progress?.reviewDone ?? 0}{' '}
+                  <span className="muted">/ {progress?.reviewTotal ?? 0}</span>
+                </strong>
+              </div>
+            </div>
+          </section>
+
+          <section className="summary-stats">
+            <div className="card metric-card">
+              <span className="metric-label">首次客观题正确率</span>
+              <span className="metric-value">{firstAccuracy}</span>
+              <span className="metric-sub">
+                {summary?.firstObjectiveCorrect ?? 0} / {summary?.firstObjectiveAttempts ?? 0} 次
+              </span>
+            </div>
+            <div className="card metric-card">
+              <span className="metric-label">独立拼写正确率</span>
+              <span className="metric-value">{spellingAccuracy}</span>
+              <span className="metric-sub">
+                {summary?.spellingCorrect ?? 0} / {summary?.spellingAttempts ?? 0} 次
+              </span>
+            </div>
+            <div className="card metric-card">
+              <span className="metric-label">今日错词</span>
+              <span className="metric-value">{summary?.errorWords ?? 0}</span>
+              <span className="metric-sub">已记入词库错词本</span>
+            </div>
+            <div className="card metric-card">
+              <span className="metric-label">新掌握</span>
+              <span className="metric-value">{summary?.newlyMastered ?? 0}</span>
+              <span className="metric-sub">达到 L3 及以上</span>
+            </div>
+            <div className="card metric-card">
+              <span className="metric-label">学习时长</span>
+              <span className="metric-value">
+                {summary ? formatDuration(summary.effectiveMs) : '0 分钟'}
+              </span>
+              <span className="metric-sub">
+                {summary ? `${summary.answerCount} 次作答` : '暂无作答'}
+              </span>
+            </div>
+            <div className="card metric-card">
+              <span className="metric-label">当前计划到期</span>
+              <span className="metric-value">{derived?.dueToday ?? 0}</span>
+              <span className="metric-sub">
+                {derived && derived.dueOverdue > 0 ? `其中逾期 ${derived.dueOverdue}` : '没有逾期'}
+              </span>
+            </div>
+          </section>
+
+          <div className="summary-actions">
+            <button type="button" className="btn btn-primary btn-lg" onClick={onExit}>
+              返回首页
+              <Icon name="arrow-right" size={18} />
+            </button>
+            <p className="muted small">
+              {snapshot.sync.state === 'synced'
+                ? '今日记录已同步。'
+                : snapshot.sync.state === 'error'
+                  ? '存档同步暂时失败，记录已保存在本机，稍后会自动重试。'
+                  : '记录会先保存在本机，并自动同步到 GitHub。'}
+            </p>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (!item || !word) {
+    return (
+      <div className="learn-screen">
+        <header className="learn-top">
+          <div className="learn-top-inner">
+            <div className="learn-top-row">
+              <button type="button" className="icon-btn" onClick={onExit} aria-label="返回首页">
+                <Icon name="arrow-left" />
+              </button>
+              <div className="learn-top-title">
+                <span className="learn-top-kicker">词轴</span>
+                <span className="learn-top-label">学习</span>
+              </div>
+            </div>
+          </div>
+        </header>
+        <main className="learn-main">
+          <section className="card empty-panel">
+            <h1>暂时没有进行中的学习</h1>
+            <p className="muted">回到首页点击开始学习即可继续。</p>
+            <button type="button" className="btn btn-primary" onClick={onExit}>
+              返回首页
+            </button>
+          </section>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="learn-screen">
+      <header className="learn-top">
+        <div className="learn-top-inner">
+          <div className="learn-top-row">
+            <button type="button" className="icon-btn" onClick={onExit} aria-label="返回首页">
+              <Icon name="arrow-left" />
+            </button>
+            <div className="learn-top-title">
+              <span className="learn-top-kicker">词轴 · 今日计划</span>
+              <span className="learn-top-label">{context}</span>
+            </div>
+            <SyncChip sync={snapshot.sync} compact />
+          </div>
+          <div className="learn-progress">
+            <ProgressBar value={planPercent} label="今日计划进度" />
+          </div>
+        </div>
+      </header>
+
+      <main className="learn-main">
+        {actionError ? (
+          <div className="alert danger" role="alert">
+            {actionError}
+          </div>
+        ) : null}
+
+        {stage === 'card' ? (
+          <>
+            <section className="card word-card" aria-labelledby="word-card-title">
+              <div className="card-heading">
+                <div>
+                  <p className="eyebrow">新词</p>
+                  <h1 id="word-card-title" className="word-display">
+                    {word.word}
+                  </h1>
+                </div>
+                <span className="tag subtle">{word.kind === 'word' ? '单词' : '短语'}</span>
+              </div>
+              <Phonetic value={word.phonetic} />
+              <Definition value={word.definition} />
+              {word.forms && word.forms.length > 0 ? (
+                <div className="forms">
+                  {word.forms.map((form) => (
+                    <span className="tag" key={form}>
+                      {form}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              <p className="muted small word-card-tip">
+                先读一遍，记住词形和主要释义；接下来会立刻检测。
+              </p>
+            </section>
+            <div className="learn-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={handleCardContinue}
+              >
+                记住了，开始检测
+                <Icon name="arrow-right" size={18} />
+              </button>
+              <p className="keyboard-hint">按 Enter 继续</p>
+            </div>
+          </>
+        ) : null}
+
+        {stage === 'question' && question ? (
+          <section className="question-wrap">
+            {question.type === 'en-zh-choice' ? (
+              <>
+                <p className="eyebrow">选择正确释义</p>
+                <h1 className="prompt-word">{question.prompt}</h1>
+              </>
+            ) : null}
+            {question.type === 'zh-en-choice' ? (
+              <>
+                <p className="eyebrow">选择对应英文</p>
+                <div className="prompt-definition">
+                  <Definition value={question.prompt} />
+                </div>
+              </>
+            ) : null}
+            {question.type === 'recall' ? (
+              <>
+                <p className="eyebrow">主动回忆</p>
+                <h1 className="prompt-word">{question.prompt}</h1>
+                <p className="muted prompt-hint">先不要看答案，在脑中回忆它的词性和中文释义。</p>
+              </>
+            ) : null}
+            {question.type === 'spelling' ? (
+              <>
+                <p className="eyebrow">独立拼写</p>
+                <div className="prompt-definition">
+                  <Definition value={question.prompt} />
+                </div>
+                {word.caseSensitive ? (
+                  <p className="case-note">这个词条区分大小写，请注意书写。</p>
+                ) : null}
+              </>
+            ) : null}
+
+            {question.choices.length > 0 ? (
+              <div className="choice-list" role="group" aria-label="选项">
+                {question.choices.map((choice, index) => (
+                  <button
+                    type="button"
+                    key={`${choice}-${index}`}
+                    className={`choice-button ${selectedChoice === index ? 'selected' : ''}`}
+                    aria-pressed={selectedChoice === index}
+                    onClick={() => setSelectedChoice(index)}
+                    disabled={submitting}
+                  >
+                    <span className="choice-key" aria-hidden="true">
+                      {index + 1}
+                    </span>
+                    <span className="choice-text">{choice}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {question.type === 'recall' ? (
+              <div className="rating-section">
+                <div className="rating-grid" role="group" aria-label="回忆自评">
+                  {([1, 2, 3, 4] as Grade[]).map((rating) => (
+                    <button
+                      key={rating}
+                      type="button"
+                      className={`rating-button rating-${rating}`}
+                      onClick={() => handleRecall(rating)}
+                      disabled={submitting}
+                    >
+                      <strong>{GRADE_LABEL[rating]}</strong>
+                      <small>
+                        {rating === 1
+                          ? '完全想不起来'
+                          : rating === 2
+                            ? '想得很费劲'
+                            : rating === 3
+                              ? '正常想起来'
+                              : '很轻松'}
+                      </small>
+                      <span className="rating-key" aria-hidden="true">
+                        {rating}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <p className="keyboard-hint">按 1-4 直接自评</p>
+              </div>
+            ) : null}
+
+            {question.type === 'spelling' ? (
+              <form className="spelling-form" onSubmit={handleSpellingSubmit}>
+                <label htmlFor="spelling-input" className="sr-only">
+                  输入英文
+                </label>
+                <input
+                  id="spelling-input"
+                  ref={inputRef}
+                  className="input spelling-input"
+                  value={textAnswer}
+                  onChange={(event) => setTextAnswer(event.target.value)}
+                  onFocus={focusSpellingInput}
+                  autoFocus
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="done"
+                  placeholder="写出完整单词"
+                  disabled={submitting}
+                />
+                <div className="spelling-hint-row">
+                  {showHint ? (
+                    <span className="hint-text">提示：{firstLetterHint(word)}</span>
+                  ) : (
+                    <span className="muted small">想不起来时可以看首字母提示，但会计入提示记录。</span>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => {
+                      setHintUsed(true);
+                      setShowHint(true);
+                    }}
+                    disabled={showHint || submitting}
+                  >
+                    {showHint ? '已使用提示' : '显示提示'}
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-lg"
+                  disabled={submitting || !textAnswer.trim()}
+                >
+                  {submitting ? <Spinner label="正在提交…" /> : '提交拼写'}
+                </button>
+              </form>
+            ) : null}
+
+            {question.choices.length > 0 ? (
+              <div className="learn-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-lg"
+                  onClick={handleChoiceSubmit}
+                  disabled={submitting || selectedChoice === null}
+                >
+                  {submitting ? <Spinner label="正在提交…" /> : '提交答案'}
+                  {!submitting ? <Icon name="arrow-right" size={18} /> : null}
+                </button>
+                <p className="keyboard-hint">按 1-4 选择，Enter 提交</p>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {stage === 'feedback' && feedback ? (
+          <>
+            <section className={`feedback-card ${feedbackTone(feedback)}`}>
+              <p className="eyebrow">本次作答</p>
+              <h1>{feedbackTitle(feedback)}</h1>
+              <p className="feedback-message">
+                {feedbackTone(feedback) === 'ok'
+                  ? '保持这个节奏。'
+                  : feedbackTone(feedback) === 'warn'
+                    ? '这次借助了提示或还不够熟，稍后会换一种方式再测一次。'
+                    : '没关系，正确答案就在下面；稍后会换一种方式再出现。'}
+              </p>
+              <div className="feedback-tags">
+                {feedback.hintUsed ? <span className="tag">使用了提示</span> : null}
+                {feedback.willRetry ? <span className="tag warning">稍后重测</span> : null}
+                {item.phase === 'retry' ? <span className="tag">纠错重答</span> : null}
+                {item.phase === 'practice' ? <span className="tag">练习</span> : null}
+                {item.phase === 'first' ? <span className="tag">有效轮次</span> : null}
+              </div>
+            </section>
+
+            {question?.type === 'spelling' ? (
+              <section className="card spelling-compare-card">
+                <div className="spelling-compare row">
+                  <span>正确拼写</span>
+                  <strong>{word.answer}</strong>
+                </div>
+                <div className="spelling-compare row">
+                  <span>你的拼写</span>
+                  <strong className={feedback.correct ? '' : 'wrong'}>{submittedResponse || '—'}</strong>
+                </div>
+                {!feedback.correct ? (
+                  <p className="muted small">
+                    检查：{spellingIssues(word.answer, submittedResponse).join('、')}
+                  </p>
+                ) : null}
+              </section>
+            ) : feedbackTone(feedback) !== 'ok' && submittedResponse ? (
+              <p className="submitted-response muted small">你的作答：{submittedResponse}</p>
+            ) : null}
+
+            <section className="card reveal-card">
+              <div className="reveal-head">
+                <div>
+                  <p className="eyebrow">词条回顾</p>
+                  <h2 className="reveal-word">{word.word}</h2>
+                  <Phonetic value={word.phonetic} />
+                </div>
+                <span className="tag subtle">{LEVEL_LABEL[derived?.wordStates.get(word.id)?.level ?? 0]}</span>
+              </div>
+              <Definition value={word.definition} />
+              {word.forms && word.forms.length > 0 ? (
+                <div className="forms">
+                  {word.forms.map((form) => (
+                    <span className="tag" key={form}>
+                      {form}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+
+            <div className="learn-actions">
+              <button
+                ref={continueRef}
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={handleNext}
+                autoFocus
+              >
+                {hasNext ? '继续' : '查看今日小结'}
+                <Icon name="arrow-right" size={18} />
+              </button>
+              <p className="keyboard-hint">按 Enter 继续</p>
+            </div>
+          </>
+        ) : null}
+      </main>
+    </div>
+  );
+}
