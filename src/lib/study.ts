@@ -74,6 +74,21 @@ export async function buildPlanPayload(
   };
 }
 
+/** 学习队列中的随机顺序：结果可复现，并尽量避免与传入顺序完全相同。 */
+function shuffledStudyOrder<T>(
+  items: readonly T[],
+  seed: string,
+  keyOf: (item: T) => string,
+): T[] {
+  if (items.length <= 1) return items.slice();
+  const original = items.map(keyOf).join('\u0001');
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const candidate = seededShuffle(items, `${seed}|${attempt}`);
+    if (candidate.map(keyOf).join('\u0001') !== original) return candidate;
+  }
+  return [...items.slice(1), items[0]];
+}
+
 // ---------------------------------------------------------------------------
 // 题型选择
 // ---------------------------------------------------------------------------
@@ -190,9 +205,25 @@ export function buildLearningSessionQueue(input: SessionBuildInput): LearnItem[]
     }
   });
 
-  groups.forEach((group, index) => {
-    const groupNo = index + 1;
-    for (const id of group) {
+  const groupOrderBase = `${date}|${plan.newWordIds.join(',')}`;
+  const studyGroups = groups.map((ids, index) => ({
+    ids,
+    originalGroupNo: index + 1,
+  }));
+  // 组顺序和组内顺序都独立洗牌，避免检测/巩固沿用预览顺序。
+  const orderedGroups = shuffledStudyOrder(
+    studyGroups,
+    `question-group-order|${groupOrderBase}`,
+    (group) => group.ids.join('\u0001'),
+  );
+  orderedGroups.forEach((group, displayIndex) => {
+    const displayGroupNo = displayIndex + 1;
+    const formalOrder = shuffledStudyOrder(
+      group.ids,
+      `new-question-order|${groupOrderBase}|${group.originalGroupNo}`,
+      (id) => id,
+    );
+    for (const id of formalOrder) {
       const word = wordById.get(id);
       if (!word) continue;
       const roundId = planRoundId(date, 'plan-new', id);
@@ -205,13 +236,19 @@ export function buildLearningSessionQueue(input: SessionBuildInput): LearnItem[]
         roundId,
         questionType: 'en-zh-choice',
         mode: 'question',
-        group: groupNo,
+        group: displayGroupNo,
       });
     }
-    for (const id of group) {
+    const practiceOrder = shuffledStudyOrder(
+      group.ids,
+      `new-practice-order|${groupOrderBase}|${group.originalGroupNo}`,
+      (id) => id,
+    );
+    for (const id of practiceOrder) {
       const word = wordById.get(id);
       if (!word) continue;
-      const roundId = practiceRoundId(date, id, groupNo);
+      // 组内巩固的 roundId 仍使用原始分组号，避免同一计划跨设备/恢复时重复计轮。
+      const roundId = practiceRoundId(date, id, group.originalGroupNo);
       if (doneAnyRound.has(roundId)) continue;
       queue.push({
         id: uuid(),
@@ -221,7 +258,7 @@ export function buildLearningSessionQueue(input: SessionBuildInput): LearnItem[]
         roundId,
         questionType: 'recall',
         mode: 'question',
-        group: groupNo,
+        group: displayGroupNo,
       });
     }
   });
@@ -256,6 +293,7 @@ export function buildExtraNewQueue(input: ExtraNewQueueInput): LearnItem[] {
 
   const queue: LearnItem[] = [];
   const group = 1;
+  const studySeed = `${date}|${selected.map((word) => word.id).join(',')}`;
 
   // 与正式新词一致：先把这一组全部预览完，再进入检测。
   for (const word of selected) {
@@ -271,7 +309,12 @@ export function buildExtraNewQueue(input: ExtraNewQueueInput): LearnItem[] {
     });
   }
 
-  for (const word of selected) {
+  const formalOrder = shuffledStudyOrder(
+    selected,
+    `extra-question-order|${studySeed}`,
+    (word) => word.id,
+  );
+  for (const word of formalOrder) {
     queue.push({
       id: uuid(),
       wordId: word.id,
@@ -284,7 +327,12 @@ export function buildExtraNewQueue(input: ExtraNewQueueInput): LearnItem[] {
     });
   }
 
-  for (const word of selected) {
+  const practiceOrder = shuffledStudyOrder(
+    selected,
+    `extra-practice-order|${studySeed}`,
+    (word) => word.id,
+  );
+  for (const word of practiceOrder) {
     queue.push({
       id: uuid(),
       wordId: word.id,

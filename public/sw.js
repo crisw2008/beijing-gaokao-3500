@@ -1,6 +1,6 @@
 /* 词轴 PWA service worker：同源网络优先，离线回退到缓存。GitHub API 请求不经过缓存。 */
 const CACHE_PREFIX = 'cizhou-shell-';
-const CACHE_VERSION = 'v1-2026-12-17-extra';
+const CACHE_VERSION = 'v1-2026-12-17-shuffle';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const PRECACHE = [
   './',

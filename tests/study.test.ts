@@ -205,51 +205,72 @@ describe('每日计划与学习队列', () => {
     expect(payload.config.desiredRetention).toBe(0.9);
   });
 
-  it('计划完成后可以按组继续学习新词：先预览，再检测和巩固', () => {
+  it('计划完成后可以按组继续学习新词：先预览，再随机检测和巩固', () => {
     const words = Array.from({ length: 8 }, (_, index) =>
       makeWord(`w${index + 1}`, { order: index + 1 }),
     );
     const date = '2026-12-16';
     const state = makeDerived([makeWordState('w1'), makeWordState('w2')]);
     const queue = buildExtraNewQueue({ words, state, date });
+    const expectedIds = ['w3', 'w4', 'w5', 'w6', 'w7'];
 
     // 1 组 = 5 个预览 + 5 个正式检测 + 5 个组内巩固。
     expect(queue).toHaveLength(15);
     expect(queue.slice(0, 5).every((entry) => entry.mode === 'preview')).toBe(true);
-    expect(queue.slice(0, 5).map((entry) => entry.wordId)).toEqual([
-      'w3',
-      'w4',
-      'w5',
-      'w6',
-      'w7',
-    ]);
+    expect(queue.slice(0, 5).map((entry) => entry.wordId)).toEqual(expectedIds);
     expect(queue.slice(0, 5).every((entry) => entry.intent === 'extra-new')).toBe(true);
-    expect(queue.slice(5, 10).every((entry) => entry.mode === 'question')).toBe(true);
-    expect(queue.slice(5, 10).every((entry) => entry.phase === 'first')).toBe(true);
-    expect(queue.slice(5, 10).map((entry) => entry.roundId)).toEqual(
-      ['w3', 'w4', 'w5', 'w6', 'w7'].map((id) => extraNewRoundId(date, id)),
+
+    const formal = queue.slice(5, 10);
+    expect(formal.every((entry) => entry.intent === 'extra-new')).toBe(true);
+    expect(formal.every((entry) => entry.mode === 'question')).toBe(true);
+    expect(formal.every((entry) => entry.phase === 'first')).toBe(true);
+    expect(formal.map((entry) => entry.wordId).sort()).toEqual([...expectedIds].sort());
+    // 检测顺序不能和预览顺序相同。
+    expect(formal.map((entry) => entry.wordId)).not.toEqual(expectedIds);
+    expect(formal.every((entry) => entry.roundId === extraNewRoundId(date, entry.wordId))).toBe(
+      true,
     );
-    expect(queue.slice(10).every((entry) => entry.phase === 'practice')).toBe(true);
-    expect(queue.slice(10).every((entry) => entry.intent === 'extra-new')).toBe(true);
-    expect(queue.slice(10)[0].roundId).toBe(practiceRoundId(date, 'w3', 1, 'extra'));
+
+    const practice = queue.slice(10);
+    expect(practice.every((entry) => entry.intent === 'extra-new')).toBe(true);
+    expect(practice.every((entry) => entry.mode === 'question')).toBe(true);
+    expect(practice.every((entry) => entry.phase === 'practice')).toBe(true);
+    expect(practice.map((entry) => entry.wordId).sort()).toEqual([...expectedIds].sort());
+    expect(practice.map((entry) => entry.wordId)).not.toEqual(expectedIds);
+    expect(
+      practice.every(
+        (entry) => entry.roundId === practiceRoundId(date, entry.wordId, 1, 'extra'),
+      ),
+    ).toBe(true);
+
+    // 同一日期/词组的顺序可复现，刷新或恢复会话不会跳变。
+    const again = buildExtraNewQueue({ words, state, date });
+    expect(again.slice(5, 10).map((entry) => entry.wordId)).toEqual(
+      formal.map((entry) => entry.wordId),
+    );
+    expect(again.slice(10).map((entry) => entry.wordId)).toEqual(
+      practice.map((entry) => entry.wordId),
+    );
 
     const allIntroduced = makeDerived(words.map((word) => makeWordState(word.id)));
     expect(buildExtraNewQueue({ words, state: allIntroduced, date })).toEqual([]);
   });
 
-  it('复习后先整体预览全部新词，再按 5 个一组检测并做组内巩固', () => {
+  it('复习后先整体预览全部新词；检测和巩固的组序、组内词序随机会打乱', () => {
     const words = Array.from({ length: 8 }, (_, index) => makeWord(`w${index + 1}`));
     const plan = makePlan({
       newWordIds: ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7'],
       reviewWordIds: ['w8'],
     });
     const date = '2026-12-16';
-    const queue = buildLearningSessionQueue({
-      words,
-      state: makeDerived([makeWordState('w8')]),
-      plan,
-      date,
-    });
+    const build = () =>
+      buildLearningSessionQueue({
+        words,
+        state: makeDerived([makeWordState('w8')]),
+        plan,
+        date,
+      });
+    const queue = build();
     // 1 复习 + 7 新词预览 + (5 检测 + 5 巩固) + (2 检测 + 2 巩固)
     expect(queue).toHaveLength(1 + 7 + 5 + 5 + 2 + 2);
     expect(queue[0].intent).toBe('plan-review');
@@ -259,21 +280,72 @@ describe('每日计划与学习队列', () => {
     expect(queue[1].intent).toBe('plan-new');
     expect(queue[1].phase).toBe('first');
 
-    const formalStart = 1 + 7;
-    expect(queue[formalStart].mode).toBe('question');
-    expect(queue[formalStart].intent).toBe('plan-new');
-    expect(queue[formalStart].questionType).toBe('en-zh-choice');
-    expect(queue[formalStart].roundId).toBe(planRoundId(date, 'plan-new', 'w1'));
-    expect(queue[formalStart].group).toBe(1);
+    const formal = queue.filter(
+      (entry) => entry.intent === 'plan-new' && entry.mode === 'question',
+    );
+    const practice = queue.filter((entry) => entry.intent === 'practice');
+    const originalGroupOf = (wordId: string) =>
+      plan.newWordIds.indexOf(wordId) < 5 ? 1 : 2;
+    const group1 = plan.newWordIds.slice(0, 5);
+    const group2 = plan.newWordIds.slice(5);
 
-    const practiceStart = formalStart + 5;
-    expect(queue[practiceStart].phase).toBe('practice');
-    expect(queue[practiceStart].questionType).toBe('recall');
-    expect(queue[practiceStart].group).toBe(1);
-    expect(queue[practiceStart].roundId).toBe(practiceRoundId(date, 'w1', 1));
-    expect(queue[practiceStart + 5].intent).toBe('plan-new');
-    expect(queue[practiceStart + 5].mode).toBe('question');
-    expect(queue[practiceStart + 5].group).toBe(2);
+    expect(formal).toHaveLength(7);
+    expect(practice).toHaveLength(7);
+    expect(formal.every((entry) => entry.questionType === 'en-zh-choice')).toBe(true);
+    expect(practice.every((entry) => entry.phase === 'practice')).toBe(true);
+    expect(practice.every((entry) => entry.questionType === 'recall')).toBe(true);
+    expect(formal.map((entry) => entry.wordId).sort()).toEqual(
+      [...plan.newWordIds].sort(),
+    );
+    expect(practice.map((entry) => entry.wordId).sort()).toEqual(
+      [...plan.newWordIds].sort(),
+    );
+    expect(formal.map((entry) => entry.wordId)).not.toEqual(plan.newWordIds);
+    expect(practice.map((entry) => entry.wordId)).not.toEqual(plan.newWordIds);
+
+    // 两个分组的组顺序打乱：先检测第二组，再检测第一组。
+    const newQuestions = queue.filter(
+      (entry) =>
+        entry.mode === 'question' &&
+        (entry.intent === 'plan-new' || entry.intent === 'practice'),
+    );
+    expect(originalGroupOf(newQuestions[0].wordId)).toBe(2);
+    expect(newQuestions[0].group).toBe(1);
+    expect(newQuestions[newQuestions.length - 1].group).toBe(2);
+    expect(
+      formal.filter((entry) => originalGroupOf(entry.wordId) === 1).map((entry) => entry.wordId),
+    ).not.toEqual(group1);
+    expect(
+      formal.filter((entry) => originalGroupOf(entry.wordId) === 2).map((entry) => entry.wordId),
+    ).not.toEqual(group2);
+    expect(
+      practice
+        .filter((entry) => originalGroupOf(entry.wordId) === 1)
+        .map((entry) => entry.wordId),
+    ).not.toEqual(group1);
+
+    // 稳定 roundId：正式题仍按 planRoundId；巩固仍按原始分组号，不随展示分组变化。
+    expect(
+      formal.every((entry) => entry.roundId === planRoundId(date, 'plan-new', entry.wordId)),
+    ).toBe(true);
+    expect(
+      practice.every(
+        (entry) =>
+          entry.roundId ===
+          practiceRoundId(date, entry.wordId, originalGroupOf(entry.wordId)),
+      ),
+    ).toBe(true);
+
+    // 同一计划/日期重建队列，顺序保持可复现。
+    const again = build();
+    expect(
+      again
+        .filter((entry) => entry.intent === 'plan-new' && entry.mode === 'question')
+        .map((entry) => entry.wordId),
+    ).toEqual(formal.map((entry) => entry.wordId));
+    expect(
+      again.filter((entry) => entry.intent === 'practice').map((entry) => entry.wordId),
+    ).toEqual(practice.map((entry) => entry.wordId));
   });
 
   it('已经完成正式轮次的词不再出现初识题，但未完成的组内巩固仍可能出现', () => {
