@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { BankLanguage } from '../lib/banks';
-import { GRADE_LABEL, LEVEL_LABEL } from '../lib/constants';
+import { GRADE_LABEL, LEVEL_LABEL, NEW_WORDS_PER_GROUP } from '../lib/constants';
 import type { ProfileStore, SubmitAnswerResult } from '../lib/profileStore';
 import { buildQuestion, spellingIssues } from '../lib/study';
 import { formatDuration } from '../lib/time';
@@ -41,12 +41,14 @@ function stageForItem(item: LearnItem | null): Stage {
 }
 
 function questionContext(item: LearnItem): string {
-  if (item.mode === 'preview') return '新词预览';
+  if (item.mode === 'preview') return item.intent === 'extra-new' ? '加练预览' : '新词预览';
   if (item.phase === 'retry') return '错词重测';
   if (item.intent === 'plan-review') return '到期复习';
   if (item.intent === 'plan-new') return `新词 · 第 ${item.group ?? 1} 组`;
   if (item.intent === 'practice') return `组内巩固 · 第 ${item.group ?? 1} 组`;
-  if (item.intent === 'extra-new') return '加练新词';
+  if (item.intent === 'extra-new') {
+    return item.phase === 'practice' ? '加练巩固' : '加练新词';
+  }
   if (item.intent === 'test') return '测试';
   return '练习';
 }
@@ -95,6 +97,7 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
   const [feedback, setFeedback] = useState<SubmitAnswerResult | null>(null);
   const [submittedResponse, setSubmittedResponse] = useState('');
   const [hasNext, setHasNext] = useState(false);
+  const [continuingExtra, setContinuingExtra] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const startedAtRef = useRef(performance.now());
@@ -218,6 +221,27 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
     }
     enterItem(next);
   }, [enterItem, store]);
+
+  const handleContinueExtra = useCallback(async () => {
+    if (continuingExtra) return;
+    setContinuingExtra(true);
+    setActionError(null);
+    try {
+      const result = await store.startExtraNewSession();
+      const next = store.getCurrentItem();
+      if (result.session && next) {
+        enterItem(next);
+      } else if (result.planComplete) {
+        setActionError('这本词库的新词已经全部学完了。');
+      } else {
+        setActionError('请先完成今天的计划，再继续学习新词。');
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '无法继续学习，请稍后重试。');
+    } finally {
+      setContinuingExtra(false);
+    }
+  }, [continuingExtra, enterItem, store]);
 
   const submitCurrent = useCallback(
     async (
@@ -375,19 +399,23 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
   const totalPlan = progress ? progress.newTotal + progress.reviewTotal : 0;
   const donePlan = progress ? progress.newDone + progress.reviewDone : 0;
   const planPercent = totalPlan > 0 ? (donePlan / totalPlan) * 100 : 100;
+  const previewTitle = item?.intent === 'extra-new' ? '加练预览' : '新词预览';
   const previewContext =
     stage === 'preview'
       ? previewTotal > 0
-        ? `新词预览 · 第 ${previewIndex} / ${previewTotal} 个`
-        : '新词预览'
+        ? `${previewTitle} · 第 ${previewIndex} / ${previewTotal} 个`
+        : previewTitle
       : null;
   const context =
     stage === 'summary'
       ? '学习小结'
       : previewContext ??
         (item ? questionContext(item) : '学习');
+  const extraAvailable = derived ? Math.max(0, derived.totalWords - derived.totalLearned) : 0;
+  const nextExtraCount = Math.min(NEW_WORDS_PER_GROUP, extraAvailable);
   const headerProgressValue = stage === 'preview' ? previewPercent : planPercent;
-  const headerProgressLabel = stage === 'preview' ? '新词预览进度' : '今日计划进度';
+  const headerProgressLabel =
+    stage === 'preview' ? `${previewTitle}进度` : '今日计划进度';
 
   if (stage === 'summary') {
     const progressComplete = Boolean(progress?.isComplete);
@@ -451,6 +479,11 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                 </strong>
               </div>
             </div>
+            {derived && derived.newLearnedToday > (progress?.newTotal ?? 0) ? (
+              <p className="muted small">
+                今日额外新学 {derived.newLearnedToday - (progress?.newTotal ?? 0)} 个新词。
+              </p>
+            ) : null}
           </section>
 
           <section className="summary-stats">
@@ -497,10 +530,36 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
           </section>
 
           <div className="summary-actions">
-            <button type="button" className="btn btn-primary btn-lg" onClick={onExit}>
+            {progressComplete && extraAvailable > 0 ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={() => void handleContinueExtra()}
+                disabled={continuingExtra}
+              >
+                {continuingExtra ? (
+                  <Spinner label="正在准备加练…" />
+                ) : (
+                  `继续学习（下一组 ${nextExtraCount} 个新词）`
+                )}
+                {!continuingExtra ? <Icon name="arrow-right" size={18} /> : null}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={
+                progressComplete && extraAvailable > 0 ? 'btn btn-secondary btn-lg' : 'btn btn-primary btn-lg'
+              }
+              onClick={onExit}
+            >
               返回首页
               <Icon name="arrow-right" size={18} />
             </button>
+            {actionError ? (
+              <div className="alert danger" role="alert">
+                {actionError}
+              </div>
+            ) : null}
             <p className="muted small">
               {snapshot.sync.state === 'synced'
                 ? '今日记录已同步。'
@@ -580,8 +639,8 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                 <div>
                   <p className="eyebrow">
                     {previewTotal > 0
-                      ? `新词预览 · 第 ${previewIndex} / ${previewTotal} 个`
-                      : '新词预览'}
+                      ? `${previewTitle} · 第 ${previewIndex} / ${previewTotal} 个`
+                      : previewTitle}
                   </p>
                   <h1
                     id="preview-card-title"
@@ -605,7 +664,7 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                 </div>
               ) : null}
               <p className="muted small word-card-tip">
-                今天的新词会先整体过一遍；全部看完后再开始逐个学习。
+                新词会先整体过一遍；全部看完后再开始逐个学习。
               </p>
             </section>
             <div className="learn-actions">

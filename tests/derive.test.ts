@@ -111,5 +111,8 @@ describe('事件派生', () => {
     expect(derivedSettings.dailyNewTarget).toBe(80);
     expect(derivedSettings.desiredRetention).toBe(0.97);
     expect(derivedSettings.reviewLimit).toBe(200);
+
+    const lowSettings = applySettings([settingsEvent({ dailyNewTarget: 2 })]);
+    expect(lowSettings.dailyNewTarget).toBe(15);
   });
 });

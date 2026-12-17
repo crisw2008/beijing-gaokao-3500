@@ -2,10 +2,11 @@ import type { BankLanguage } from './banks';
 import {
   NEW_WORDS_PER_GROUP,
   PLAN_RETRY_GAP,
+  SETTING_LIMITS,
 } from './constants';
 import { hashPick, hashString, seededShuffle, uuid } from './hash';
 import { isEvidenceAnswer } from './mastery';
-import { planRoundId, practiceRoundId, previewRoundId } from './rounds';
+import { extraNewRoundId, planRoundId, practiceRoundId, previewRoundId } from './rounds';
 import { schedulerSnapshot } from './scheduler';
 import { localDateKey } from './time';
 import type {
@@ -48,7 +49,10 @@ export async function buildPlanPayload(
   const unlearned = words
     .filter((w) => !state.wordStates.get(w.id)?.introduced)
     .sort((a, b) => a.order - b.order);
-  const targetNew = Math.min(Math.max(0, settings.dailyNewTarget), unlearned.length);
+  const targetNew = Math.min(
+    Math.max(SETTING_LIMITS.dailyNewTarget.min, settings.dailyNewTarget),
+    unlearned.length,
+  );
   const newWordIds = unlearned.slice(0, targetNew).map((w) => w.id);
 
   const due = [...state.wordStates.values()]
@@ -221,6 +225,77 @@ export function buildLearningSessionQueue(input: SessionBuildInput): LearnItem[]
       });
     }
   });
+
+  return queue;
+}
+
+export interface ExtraNewQueueInput {
+  words: Word[];
+  state: DerivedProfile;
+  date: string;
+  /** 每次点击“继续学习”增加的新词数，最多一组。 */
+  size?: number;
+}
+
+/**
+ * 完成当日计划后继续学习的一组新词。
+ * 继续复用当天的新词学习流程：先整体预览，再正式检测，最后做组内巩固。
+ * 这些词使用 extra-new 意图，不改变当日计划目标的进度，但会进入正式调度。
+ */
+export function buildExtraNewQueue(input: ExtraNewQueueInput): LearnItem[] {
+  const { words, state, date } = input;
+  const size = Math.min(
+    NEW_WORDS_PER_GROUP,
+    Math.max(1, Math.floor(input.size ?? NEW_WORDS_PER_GROUP)),
+  );
+  const selected = words
+    .filter((word) => !state.wordStates.get(word.id)?.introduced)
+    .sort((a, b) => a.order - b.order)
+    .slice(0, size);
+  if (selected.length === 0) return [];
+
+  const queue: LearnItem[] = [];
+  const group = 1;
+
+  // 与正式新词一致：先把这一组全部预览完，再进入检测。
+  for (const word of selected) {
+    queue.push({
+      id: uuid(),
+      wordId: word.id,
+      intent: 'extra-new',
+      phase: 'first',
+      roundId: previewRoundId(date, word.id),
+      questionType: 'en-zh-choice',
+      mode: 'preview',
+      group,
+    });
+  }
+
+  for (const word of selected) {
+    queue.push({
+      id: uuid(),
+      wordId: word.id,
+      intent: 'extra-new',
+      phase: 'first',
+      roundId: extraNewRoundId(date, word.id),
+      questionType: 'en-zh-choice',
+      mode: 'question',
+      group,
+    });
+  }
+
+  for (const word of selected) {
+    queue.push({
+      id: uuid(),
+      wordId: word.id,
+      intent: 'extra-new',
+      phase: 'practice',
+      roundId: practiceRoundId(date, word.id, group, 'extra'),
+      questionType: 'recall',
+      mode: 'question',
+      group,
+    });
+  }
 
   return queue;
 }

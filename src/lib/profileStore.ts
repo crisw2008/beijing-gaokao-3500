@@ -6,6 +6,7 @@ import { GitHubClient, GitHubError } from './github';
 import { uuid } from './hash';
 import { LocalCache, type LogRecord } from './localdb';
 import {
+  buildExtraNewQueue,
   buildLearningSessionQueue,
   buildPlanPayload,
   evaluateResponse,
@@ -14,7 +15,7 @@ import {
   retryInsertIndex,
   retryInsertIndexForQueue,
 } from './study';
-import { planRoundId } from './rounds';
+import { extraNewRoundId, planRoundId } from './rounds';
 import { localDateKey } from './time';
 import type {
   AnswerEvent,
@@ -675,7 +676,10 @@ export class ProfileStore {
     return queue.filter((item) => {
       // 新词预览只服务于尚未正式学习的新词；别的设备已完成正式词条的预览可以移除。
       if (item.mode === 'preview') {
-        return !completedEffective.has(planRoundId(date, 'plan-new', item.wordId));
+        return (
+          !completedEffective.has(planRoundId(date, 'plan-new', item.wordId)) &&
+          !completedEffective.has(extraNewRoundId(date, item.wordId))
+        );
       }
       if (item.phase === 'retry') return true;
       if (item.phase === 'practice') return !completedAny.has(item.roundId);
@@ -790,6 +794,52 @@ export class ProfileStore {
       };
     }
 
+    await this.persistSession();
+    this.emit();
+    return { session: this.currentSession, planComplete: false };
+  }
+
+  /**
+   * 完成当日计划后，继续学习下一组新词（每组最多 5 个）。
+   * 继续使用 extra-new 意图和稳定 roundId；不修改当日计划目标，
+   * 但这些新词会正常进入 FSRS/掌握度/统计。
+   */
+  async startExtraNewSession(): Promise<StartSessionResult> {
+    if (!this.canLearn) return { session: null, planComplete: true };
+    await this.ensurePlan();
+    await this.ensureCurrentDateState();
+    if (!this.currentDerived || !this.currentDerived.todayPlan) {
+      return { session: null, planComplete: false };
+    }
+    if (!this.currentDerived.todayProgress?.isComplete) {
+      return { session: null, planComplete: false };
+    }
+
+    const date = this.currentDerived.today;
+    if (this.currentSession && this.currentSession.date === date) {
+      return this.startOrResumeSession();
+    }
+
+    const built = buildExtraNewQueue({
+      words: this.options.words,
+      state: this.currentDerived,
+      date,
+    });
+    if (built.length === 0) {
+      this.currentSession = null;
+      await this.persistSession();
+      this.emit();
+      return { session: null, planComplete: true };
+    }
+
+    this.currentSession = {
+      date,
+      startedAt: new Date().toISOString(),
+      queue: built,
+      config: this.currentDerived.todayPlan.config,
+      previewDone: 0,
+      previewTotal: built.filter((item) => item.mode === 'preview').length,
+    };
     await this.persistSession();
     this.emit();
     return { session: this.currentSession, planComplete: false };

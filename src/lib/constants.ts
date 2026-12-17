@@ -1,7 +1,7 @@
 import type { Grade, LearningSettings, MasteryLevel, QuestionType, SchedulerSnapshot } from './types';
 
 export const APP_NAME = '词轴';
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 
 export const DEFAULT_OWNER = 'crisw2008';
 export const DEFAULT_ADMIN_REPO = 'beijing-gaokao-3500-save-admin';
@@ -38,7 +38,7 @@ export const SCHEDULER_SNAPSHOT: SchedulerSnapshot = {
 export const NEW_WORDS_PER_GROUP = 5;
 
 export const SETTING_LIMITS = {
-  dailyNewTarget: { min: 0, max: 80, step: 1 },
+  dailyNewTarget: { min: 15, max: 80, step: 1 },
   desiredRetention: { min: 0.75, max: 0.97, step: 0.01 },
   reviewLimit: { min: 0, max: 200, step: 5 },
 } as const;

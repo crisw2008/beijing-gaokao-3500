@@ -275,6 +275,7 @@ export function SetupPage({ onConnected }: SetupPageProps): React.ReactElement {
         </p>
         <p>
           新词库逐条核对了词头、读音、词性和释义，数据来源、许可与核对记录见项目文档。
+          每日新词最低目标为 15 个；完成当天计划后，可以继续学习下一组新词。
         </p>
         <p className="setup-foot">
           {APP_NAME} v{APP_VERSION} · 本地优先 · GitHub 私有存档

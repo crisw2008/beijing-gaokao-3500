@@ -422,7 +422,7 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
           <div>
             <h2>学习者计划设置</h2>
             <p className="muted small">
-              更改会写入学习者存档。每日新词和复习上限从下一次计划开始生效；目标保留率会改变之后的到期计算。
+              更改会写入学习者存档。每日新词最低 15 个；新词和复习上限从下一次计划开始生效；目标保留率会改变之后的到期计算。
             </p>
           </div>
         </div>
@@ -435,10 +435,11 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
               min={SETTING_LIMITS.dailyNewTarget.min}
               max={SETTING_LIMITS.dailyNewTarget.max}
               step={SETTING_LIMITS.dailyNewTarget.step}
-              value={Number.isFinite(dailyNewTarget) ? dailyNewTarget : 0}
+              value={Number.isFinite(dailyNewTarget) ? dailyNewTarget : 15}
               onChange={(event) => setDailyNewTarget(Number(event.target.value))}
               disabled={savingSettings}
             />
+            <small className="field-help">每日最低 15 个；从下一次生成计划开始生效。</small>
           </label>
           <label className="field">
             <span>目标记忆保留率</span>

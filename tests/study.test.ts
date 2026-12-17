@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildExtraNewQueue,
   buildLearningSessionQueue,
   buildPlanPayload,
   buildQuestion,
@@ -15,7 +16,7 @@ import {
   retryInsertIndexForQueue,
   spellingIssues,
 } from '../src/lib/study';
-import { planRoundId, practiceRoundId, previewRoundId } from '../src/lib/rounds';
+import { extraNewRoundId, planRoundId, practiceRoundId, previewRoundId } from '../src/lib/rounds';
 import type { LearnItem, QuestionSnapshot } from '../src/lib/types';
 import { DEFAULT_TEST_SETTINGS, makeAnswer, makeDerived, makePlan, makeWord, makeWordState } from './fixtures';
 
@@ -159,7 +160,7 @@ describe('评分与重测队列', () => {
 });
 
 describe('每日计划与学习队列', () => {
-  it('新词按固定学习顺序取，并受每个计划目标限制', async () => {
+  it('新词按固定学习顺序取，每日最低目标为 15 个', async () => {
     const words = [
       makeWord('a', { order: 3 }),
       makeWord('b', { order: 1 }),
@@ -171,8 +172,9 @@ describe('每日计划与学习队列', () => {
       ...DEFAULT_TEST_SETTINGS,
       dailyNewTarget: 2,
     }, '2026-12-16');
-    expect(payload.targetNew).toBe(2);
-    expect(payload.newWordIds).toEqual(['b', 'd']);
+    // 目标被提升到最低 15；词库只有 4 个未学词，因此取全部。
+    expect(payload.targetNew).toBe(4);
+    expect(payload.newWordIds).toEqual(['b', 'd', 'a', 'c']);
   });
 
   it('到期复习优先取预计保留率更低的词，并遵守复习上限', async () => {
@@ -195,11 +197,44 @@ describe('每日计划与学习队列', () => {
       { ...DEFAULT_TEST_SETTINGS, dailyNewTarget: 1, reviewLimit: 2 },
       '2026-12-16',
     );
-    expect(payload.targetNew).toBe(1);
-    expect(payload.newWordIds).toEqual(['new-1']);
+    // 设置的目标低于 15 时按最低目标计算；本词库只有 2 个未学词。
+    expect(payload.targetNew).toBe(2);
+    expect(payload.newWordIds).toEqual(['new-1', 'new-2']);
     expect(payload.reviewWordIds).toEqual(['w2', 'w3']);
     expect(payload.reviewRemaining).toBe(1);
     expect(payload.config.desiredRetention).toBe(0.9);
+  });
+
+  it('计划完成后可以按组继续学习新词：先预览，再检测和巩固', () => {
+    const words = Array.from({ length: 8 }, (_, index) =>
+      makeWord(`w${index + 1}`, { order: index + 1 }),
+    );
+    const date = '2026-12-16';
+    const state = makeDerived([makeWordState('w1'), makeWordState('w2')]);
+    const queue = buildExtraNewQueue({ words, state, date });
+
+    // 1 组 = 5 个预览 + 5 个正式检测 + 5 个组内巩固。
+    expect(queue).toHaveLength(15);
+    expect(queue.slice(0, 5).every((entry) => entry.mode === 'preview')).toBe(true);
+    expect(queue.slice(0, 5).map((entry) => entry.wordId)).toEqual([
+      'w3',
+      'w4',
+      'w5',
+      'w6',
+      'w7',
+    ]);
+    expect(queue.slice(0, 5).every((entry) => entry.intent === 'extra-new')).toBe(true);
+    expect(queue.slice(5, 10).every((entry) => entry.mode === 'question')).toBe(true);
+    expect(queue.slice(5, 10).every((entry) => entry.phase === 'first')).toBe(true);
+    expect(queue.slice(5, 10).map((entry) => entry.roundId)).toEqual(
+      ['w3', 'w4', 'w5', 'w6', 'w7'].map((id) => extraNewRoundId(date, id)),
+    );
+    expect(queue.slice(10).every((entry) => entry.phase === 'practice')).toBe(true);
+    expect(queue.slice(10).every((entry) => entry.intent === 'extra-new')).toBe(true);
+    expect(queue.slice(10)[0].roundId).toBe(practiceRoundId(date, 'w3', 1, 'extra'));
+
+    const allIntroduced = makeDerived(words.map((word) => makeWordState(word.id)));
+    expect(buildExtraNewQueue({ words, state: allIntroduced, date })).toEqual([]);
   });
 
   it('复习后先整体预览全部新词，再按 5 个一组检测并做组内巩固', () => {

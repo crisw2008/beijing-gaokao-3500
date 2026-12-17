@@ -220,7 +220,7 @@ export function MePage({
           <div>
             <h2>学习设置</h2>
             <p className="muted small">
-              每日新词和复习上限从下一次生成计划开始生效；目标保留率会改变后续 FSRS 到期计算。
+              每日新词最低 15 个；新词和复习上限从下一次生成计划开始生效；目标保留率会改变后续 FSRS 到期计算。
             </p>
           </div>
         </div>
@@ -233,11 +233,13 @@ export function MePage({
               min={SETTING_LIMITS.dailyNewTarget.min}
               max={SETTING_LIMITS.dailyNewTarget.max}
               step={SETTING_LIMITS.dailyNewTarget.step}
-              value={Number.isFinite(dailyNewTarget) ? dailyNewTarget : 0}
+              value={Number.isFinite(dailyNewTarget) ? dailyNewTarget : 15}
               onChange={(event) => setDailyNewTarget(Number(event.target.value))}
               disabled={saving}
             />
-            <small className="field-help">0–80 个；默认 15 个。只影响之后的计划。</small>
+            <small className="field-help">
+              15–80 个；默认 15 个。每日最低 15 个，只影响之后生成的计划。
+            </small>
           </label>
           <label className="field">
             <span>目标记忆保留率</span>

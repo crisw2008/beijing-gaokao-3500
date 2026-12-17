@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import type { BankId } from '../lib/banks';
-import { APP_NAME } from '../lib/constants';
+import { APP_NAME, NEW_WORDS_PER_GROUP } from '../lib/constants';
 import type { DaySummary, WordMeta } from '../lib/types';
 import type { StoreSnapshot } from '../lib/profileStore';
 import { formatDuration, formatFullDate } from '../lib/time';
@@ -16,6 +16,7 @@ export interface HomePageProps {
   meta: WordMeta;
   starting: boolean;
   onStart: () => void;
+  onContinue: () => void;
   onSync: () => void;
   bankShortLabel: string;
   bankChoices: Array<{ id: BankId; label: string }>;
@@ -28,6 +29,7 @@ export function HomePage({
   meta,
   starting,
   onStart,
+  onContinue,
   onSync,
   bankShortLabel,
   bankChoices,
@@ -52,8 +54,14 @@ export function HomePage({
 
   const progress = derived.todayProgress;
   const sessionActive = Boolean(snapshot.session && snapshot.session.queue.length > 0);
+  const extraSessionActive = Boolean(
+    snapshot.session?.queue.some((item) => item.intent === 'extra-new'),
+  );
   const planComplete = Boolean(progress?.isComplete);
   const started = Boolean(progress && progress.newDone + progress.reviewDone > 0);
+  const extraAvailable = Math.max(0, derived.totalWords - derived.totalLearned);
+  const nextExtraCount = Math.min(NEW_WORDS_PER_GROUP, extraAvailable);
+  const extraLearnedToday = Math.max(0, derived.newLearnedToday - (progress?.newTotal ?? 0));
   const todaySummary: DaySummary | undefined = derived.days.get(derived.today);
 
   const total = Math.max(1, derived.totalWords);
@@ -67,9 +75,11 @@ export function HomePage({
   const reviewOf = Math.max(1, reviewTotal);
 
   const ctaLabel = sessionActive
-    ? planComplete
-      ? '继续巩固'
-      : '继续学习'
+    ? extraSessionActive
+      ? '继续学习'
+      : planComplete
+        ? '继续巩固'
+        : '继续学习'
     : started
       ? '继续学习'
       : '开始学习';
@@ -142,8 +152,8 @@ export function HomePage({
             <h2>今日计划</h2>
             <p className="muted small">
               {progress
-                ? '按北京时间生成的当日计划；中途退出也可以继续。'
-                : '还没有生成今天的计划，点击下方按钮开始。'}
+                ? '按北京时间生成；每日新词最低目标 15 个，完成计划后可继续加练。'
+                : '每日新词最低目标 15 个；点击下方按钮开始。'}
             </p>
           </div>
           {planComplete && !sessionActive ? (
@@ -188,6 +198,7 @@ export function HomePage({
           {todaySummary && todaySummary.effectiveMs > 0 ? (
             <span>今日已学 {formatDuration(todaySummary.effectiveMs)}</span>
           ) : null}
+          {extraLearnedToday > 0 ? <span>今日额外新学 {extraLearnedToday} 个</span> : null}
         </div>
 
         <div className="plan-cta">
@@ -208,12 +219,35 @@ export function HomePage({
               </span>
               <div>
                 <strong>今天的学习已经完成</strong>
-                <small>可以在「词库」回看错词，或在「统计」查看近期状态。</small>
+                <small>
+                  {extraAvailable > 0
+                    ? `已达成今日新词目标，可继续加练下一组 ${nextExtraCount} 个新词。`
+                    : '这本词库的新词已经全部学完，可以在「词库」回看错词。'}
+                </small>
               </div>
             </div>
           )}
+          {!showCta && extraAvailable > 0 ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={onContinue}
+              disabled={starting}
+            >
+              {starting ? (
+                <Spinner label="正在准备加练…" />
+              ) : (
+                `继续学习（下一组 ${nextExtraCount} 个新词）`
+              )}
+              {!starting ? <Icon name="arrow-right" size={18} /> : null}
+            </button>
+          ) : null}
           {sessionActive && planComplete ? (
-            <p className="muted small plan-hint">还有巩固练习或错词重测没有完成。</p>
+            <p className="muted small plan-hint">
+              {extraSessionActive
+                ? '加练新词还没有完成。'
+                : '还有巩固练习或错词重测没有完成。'}
+            </p>
           ) : null}
         </div>
       </section>

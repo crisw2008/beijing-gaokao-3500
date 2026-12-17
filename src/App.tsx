@@ -133,7 +133,9 @@ function LearnerNotice({ onAcknowledge }: { onAcknowledge: () => void }): React.
             你的学习记录会保存在自己的 GitHub 私有存档仓库中。
             <strong>哥哥（管理员）可以查看你的记录</strong>，用来帮你调整计划。
           </li>
-          <li>学习顺序是固定乱序的；每天先复习到期内容，再学和练当天的新词。</li>
+          <li>
+            学习顺序是固定乱序的；每天至少完成 15 个新词，先复习到期内容，再学和练当天的新词。完成当天计划后，还可以继续学习更多词汇。
+          </li>
           <li>作答会先保存在本机，联网后自动上传；换设备时用同一个存档仓库即可恢复。</li>
           <li>这里没有公开注册入口，GitHub 令牌只保存在这台设备上。</li>
         </ul>
@@ -195,12 +197,32 @@ function Shell({
       if (result.session) {
         setView('learn');
       } else if (result.planComplete) {
-        setMessage('今天的计划已经完成了。可以到「词库」回看错词，或明天再来。');
+        setMessage('今天的计划已经完成了。可以在首页继续学习新词，或到「词库」回看错词。');
       } else {
         setMessage('暂时没有可以开始的内容，请稍后再试。');
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '无法开始学习，请稍后重试。');
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const handleContinue = async () => {
+    if (starting) return;
+    setStarting(true);
+    setMessage(null);
+    try {
+      const result = await ownStore.startExtraNewSession();
+      if (result.session) {
+        setView('learn');
+      } else if (result.planComplete) {
+        setMessage('这本词库的新词已经全部学完了。');
+      } else {
+        setMessage('请先完成今天的计划，再继续学习新词。');
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '无法继续学习，请稍后重试。');
     } finally {
       setStarting(false);
     }
@@ -224,6 +246,7 @@ function Shell({
           meta={wordData.meta}
           starting={starting}
           onStart={() => void handleStart()}
+          onContinue={() => void handleContinue()}
           onSync={handleSync}
           bankShortLabel={bank.shortLabel}
           bankChoices={bankChoices.map((item) => ({ id: item.id, label: item.label }))}

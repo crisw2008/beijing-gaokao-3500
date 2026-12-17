@@ -311,7 +311,7 @@ export function SyncChip({
 
 function answerLabel(event: AnswerEvent): string {
   if (event.phase === 'retry') return '重测';
-  if (event.phase === 'practice') return '练习';
+  if (event.phase === 'practice') return event.intent === 'extra-new' ? '加练巩固' : '练习';
   if (event.intent === 'plan-new') return '新词检测';
   if (event.intent === 'plan-review') return '复习';
   if (event.intent === 'extra-new') return '加练新词';
