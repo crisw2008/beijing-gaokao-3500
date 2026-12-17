@@ -150,6 +150,11 @@ export interface QuestionSnapshot {
   answer: string;
   /** 选择题中答案在 choices 中的下标 */
   answerIndex: number;
+  /**
+   * 可选的词形提示。日语假名题面若存在同音词歧义，会在这里放置原词（或可区分的汉字写法），
+   * 由学习页面以“提示”按钮展示；使用后会记为使用提示。
+   */
+  promptHint?: string;
 }
 
 export interface AnswerEvent extends EventBase {

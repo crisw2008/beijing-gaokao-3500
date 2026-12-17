@@ -1,3 +1,4 @@
+import type { BankLanguage } from './banks';
 import {
   NEW_WORDS_PER_GROUP,
   PLAN_RETRY_GAP,
@@ -298,7 +299,44 @@ function definitionsTooSimilar(a: string, b: string): boolean {
 }
 
 function compact(text: string): string {
-  return text.toLowerCase().replace(/[\s\-_.,;:!?'"()（）]/g, '');
+  return text.toLowerCase().replace(/[\s\-_.,;:!?'"()（）／；・]/g, '');
+}
+
+function normalizedReadings(word: Word): string[] {
+  return (word.phonetic || '')
+    .split(/[;；]/)
+    .map((part) => part.normalize('NFKC').trim())
+    .filter(Boolean);
+}
+
+/** 日语题面使用假名（包括一个词条记录的多个读音），英文仍使用单词原形。 */
+function questionWordForm(word: Word, language: BankLanguage): string {
+  if (language !== 'ja') return word.word;
+  const parts = normalizedReadings(word);
+  return parts.length ? parts.join('／') : word.word;
+}
+
+function hasKanji(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(text);
+}
+
+/** 同一假名读音如果也属于另一词条，假名题面就需要额外的词形提示来消歧。 */
+function hasJapaneseReadingConflict(target: Word, allWords: Word[]): boolean {
+  const readings = new Set(normalizedReadings(target));
+  if (readings.size === 0) return false;
+  return allWords.some(
+    (word) =>
+      word.id !== target.id && normalizedReadings(word).some((reading) => readings.has(reading)),
+  );
+}
+
+/** 同音词提示优先显示原词，其次显示词条记录的其他汉字写法（例如 はし → 箸）。 */
+function japaneseWordHint(target: Word): string | undefined {
+  if (hasKanji(target.word)) return target.word;
+  for (const form of [...(target.forms ?? []), ...target.aliases]) {
+    if (hasKanji(form)) return form;
+  }
+  return undefined;
 }
 
 function pickChoiceDistractors(
@@ -306,9 +344,11 @@ function pickChoiceDistractors(
   allWords: Word[],
   mode: 'definition' | 'word',
   seed: string,
+  language: BankLanguage,
 ): string[] {
   const chosen: string[] = [];
-  const targetKey = target.word.toLowerCase();
+  const targetOption = questionWordForm(target, language);
+  const targetKey = compact(targetOption);
   const shuffled = seededShuffle(allWords, seed);
 
   const tryAdd = (word: Word, strict: boolean): boolean => {
@@ -321,11 +361,12 @@ function pickChoiceDistractors(
       chosen.push(word.definition);
       return true;
     }
-    if (!word.word.trim()) return false;
-    if (word.word.toLowerCase() === targetKey) return false;
-    if (chosen.some((x) => compact(x) === compact(word.word))) return false;
+    const option = questionWordForm(word, language);
+    if (!option.trim()) return false;
+    if (compact(option) === targetKey) return false;
+    if (chosen.some((x) => compact(x) === compact(option))) return false;
     if (strict && definitionsTooSimilar(target.definition, word.definition)) return false;
-    chosen.push(word.word);
+    chosen.push(option);
     return true;
   };
 
@@ -340,7 +381,7 @@ function pickChoiceDistractors(
   if (chosen.length < 3) {
     for (const word of shuffled) {
       if (chosen.length >= 3) break;
-      const text = mode === 'definition' ? word.definition : word.word;
+      const text = mode === 'definition' ? word.definition : questionWordForm(word, language);
       if (!text || word.id === target.id) continue;
       if (chosen.includes(text)) continue;
       chosen.push(text);
@@ -349,40 +390,53 @@ function pickChoiceDistractors(
   return chosen.slice(0, 3);
 }
 
-export function buildQuestion(target: Word, item: LearnItem, allWords: Word[]): QuestionSnapshot {
+export function buildQuestion(
+  target: Word,
+  item: LearnItem,
+  allWords: Word[],
+  language: BankLanguage = 'en',
+): QuestionSnapshot {
   const seed = `${item.roundId}|${item.questionType}|${item.phase}`;
+  const japanese = language === 'ja';
+  const promptWord = questionWordForm(target, language);
+  const promptHint =
+    japanese && hasJapaneseReadingConflict(target, allWords)
+      ? japaneseWordHint(target)
+      : undefined;
 
   if (item.questionType === 'en-zh-choice') {
-    const distractors = pickChoiceDistractors(target, allWords, 'definition', seed);
+    const distractors = pickChoiceDistractors(target, allWords, 'definition', seed, language);
     const options = seededShuffle([target.definition, ...distractors], `${seed}|shuffle`);
     return {
       type: item.questionType,
-      prompt: target.word,
+      prompt: promptWord,
       choices: options,
       answer: target.definition,
       answerIndex: options.indexOf(target.definition),
+      ...(promptHint ? { promptHint } : {}),
     };
   }
 
   if (item.questionType === 'zh-en-choice') {
-    const distractors = pickChoiceDistractors(target, allWords, 'word', seed);
-    const options = seededShuffle([target.word, ...distractors], `${seed}|shuffle`);
+    const distractors = pickChoiceDistractors(target, allWords, 'word', seed, language);
+    const options = seededShuffle([promptWord, ...distractors], `${seed}|shuffle`);
     return {
       type: item.questionType,
       prompt: target.definition,
       choices: options,
-      answer: target.word,
-      answerIndex: options.indexOf(target.word),
+      answer: promptWord,
+      answerIndex: options.indexOf(promptWord),
     };
   }
 
   if (item.questionType === 'recall') {
     return {
       type: 'recall',
-      prompt: target.word,
+      prompt: promptWord,
       choices: [],
       answer: target.definition,
       answerIndex: -1,
+      ...(promptHint ? { promptHint } : {}),
     };
   }
 
@@ -409,10 +463,11 @@ export function buildQuestion(target: Word, item: LearnItem, allWords: Word[]): 
   // confusable 暂未启用时回退到回忆题
   return {
     type: 'recall',
-    prompt: target.word,
+    prompt: promptWord,
     choices: [],
     answer: target.definition,
     answerIndex: -1,
+    ...(promptHint ? { promptHint } : {}),
   };
 }
 
@@ -478,13 +533,13 @@ export function evaluateObjective(
   };
 }
 
-export function evaluateRecall(rating: Grade): Evaluation {
+export function evaluateRecall(rating: Grade, hintUsed = false): Evaluation {
   return {
     correct: rating >= 2,
-    grade: rating,
-    independent: rating >= 3,
+    grade: hintUsed ? (Math.min(rating, 2) as Grade) : rating,
+    independent: !hintUsed && rating >= 3,
     selfAssessed: true,
-    hintUsed: false,
+    hintUsed,
   };
 }
 
@@ -508,7 +563,7 @@ export function evaluateResponse(
 ): Evaluation {
   if (question.type === 'recall') {
     if (!options.recallRating) throw new Error('recall 需要自评分数');
-    return evaluateRecall(options.recallRating);
+    return evaluateRecall(options.recallRating, Boolean(options.hintUsed));
   }
   if (question.type === 'spelling') {
     return evaluateSpelling(word, response, Boolean(options.hintUsed));

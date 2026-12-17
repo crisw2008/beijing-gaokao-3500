@@ -99,6 +99,15 @@ describe('评分与重测队列', () => {
     expect(evaluateRecall(3).independent).toBe(true);
   });
 
+  it('回忆题使用提示后不按高自评计分，且会被重测', () => {
+    const hinted = evaluateRecall(4, true);
+    expect(hinted.correct).toBe(true);
+    expect(hinted.grade).toBe(2);
+    expect(hinted.independent).toBe(false);
+    expect(hinted.hintUsed).toBe(true);
+    expect(evaluateRecall(1, true).grade).toBe(1);
+  });
+
   it('拼写评分区分提示与大小写', () => {
     const word = makeWord('w-ad', { word: 'AD', answer: 'AD', caseSensitive: true });
     expect(evaluateSpelling(word, 'AD', false).grade).toBe(3);
@@ -355,9 +364,112 @@ describe('题目生成', () => {
     expect(recall.choices).toEqual([]);
     expect(recall.prompt).toBe('alpha');
     expect(recall.answer).toBe('n. 苹果');
+    expect(recall.promptHint).toBeUndefined();
     const spelling = buildQuestion(word, item({ questionType: 'spelling' }), [word]);
     expect(spelling.choices).toEqual([]);
     expect(spelling.prompt).toBe('n. 苹果');
     expect(spelling.answer).toBe('alpha');
+  });
+
+  it('日语选择题和回忆题使用假名题面，同音歧义才提供原词提示', () => {
+    const words = [
+      makeWord('jp1', {
+        word: '花',
+        answer: '花',
+        phonetic: 'はな',
+        definition: '【名】花',
+      }),
+      makeWord('jp2', {
+        word: '鼻',
+        answer: '鼻',
+        phonetic: 'はな',
+        definition: '【名】鼻子',
+      }),
+      makeWord('jp3', {
+        word: '食べる',
+        answer: '食べる',
+        phonetic: 'たべる',
+        definition: '【他動2】吃',
+      }),
+      makeWord('jp4', {
+        word: '橋',
+        answer: '橋',
+        phonetic: 'はし',
+        definition: '【名】桥',
+      }),
+      makeWord('jp5', {
+        word: 'はし',
+        answer: 'はし',
+        phonetic: 'はし',
+        definition: '【名】筷子',
+        forms: ['箸'],
+      }),
+      makeWord('jp6', {
+        word: '明日',
+        answer: '明日',
+        phonetic: 'あした；あす',
+        definition: '【名】明天',
+      }),
+    ];
+
+    const choice = buildQuestion(
+      words[0],
+      item({ questionType: 'en-zh-choice', roundId: 'jp-choice' }),
+      words,
+      'ja',
+    );
+    expect(choice.prompt).toBe('はな');
+    expect(choice.prompt).not.toContain('花');
+    expect(choice.promptHint).toBe('花');
+    expect(choice.answer).toBe('【名】花');
+
+    const unambiguous = buildQuestion(
+      words[2],
+      item({ questionType: 'recall', roundId: 'jp-recall' }),
+      words,
+      'ja',
+    );
+    expect(unambiguous.prompt).toBe('たべる');
+    expect(unambiguous.promptHint).toBeUndefined();
+
+    const kanaOnlyHint = buildQuestion(
+      words[4],
+      item({ questionType: 'en-zh-choice', roundId: 'jp-kana-hint' }),
+      words,
+      'ja',
+    );
+    expect(kanaOnlyHint.prompt).toBe('はし');
+    expect(kanaOnlyHint.promptHint).toBe('箸');
+
+    const multiReading = buildQuestion(
+      words[5],
+      item({ questionType: 'en-zh-choice', roundId: 'jp-multi' }),
+      words,
+      'ja',
+    );
+    expect(multiReading.prompt).toBe('あした／あす');
+    expect(multiReading.promptHint).toBeUndefined();
+
+    const zhEn = buildQuestion(
+      words[0],
+      item({ questionType: 'zh-en-choice', roundId: 'jp-zh-en' }),
+      words,
+      'ja',
+    );
+    expect(zhEn.choices).toHaveLength(4);
+    expect(zhEn.choices).toContain('はな');
+    expect(zhEn.choices.filter((choiceText) => /[\u4e00-\u9fff]/.test(choiceText))).toHaveLength(0);
+    expect(new Set(zhEn.choices).size).toBe(4);
+    expect(zhEn.answer).toBe('はな');
+    expect(zhEn.choices[zhEn.answerIndex]).toBe('はな');
+
+    const spelling = buildQuestion(
+      words[0],
+      item({ questionType: 'spelling', roundId: 'jp-spelling' }),
+      words,
+      'ja',
+    );
+    expect(spelling.prompt).toBe('【名】花');
+    expect(spelling.answer).toBe('花');
   });
 });

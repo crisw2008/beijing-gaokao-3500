@@ -1,7 +1,7 @@
 import type { Grade, LearningSettings, MasteryLevel, QuestionType, SchedulerSnapshot } from './types';
 
 export const APP_NAME = '词轴';
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 export const DEFAULT_OWNER = 'crisw2008';
 export const DEFAULT_ADMIN_REPO = 'beijing-gaokao-3500-save-admin';
@@ -80,9 +80,9 @@ export const QUESTION_TYPE_LABEL: Record<QuestionType, string> = {
 };
 
 export const QUESTION_TYPE_LABEL_JA: Record<QuestionType, string> = {
-  'en-zh-choice': '日译中选择',
-  'zh-en-choice': '中译日选择',
-  recall: '主动回忆释义',
+  'en-zh-choice': '假名辨义选择',
+  'zh-en-choice': '看义选读音',
+  recall: '假名回忆释义',
   spelling: '独立书写',
   cloze: '语境填空',
   confusable: '易混词辨析',

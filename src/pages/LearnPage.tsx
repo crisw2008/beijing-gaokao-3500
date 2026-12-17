@@ -77,7 +77,7 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
   const initialWord = initialItem ? snapshot.wordById.get(initialItem.wordId) : undefined;
   const initialQuestion =
     initialItem && initialItem.mode === 'question' && initialWord
-      ? buildQuestion(initialWord, initialItem, words)
+      ? buildQuestion(initialWord, initialItem, words, language)
       : null;
 
   const isJapanese = language === 'ja';
@@ -138,13 +138,13 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
         setActionError('找不到这道题对应的词条，请返回首页后重试。');
         return false;
       }
-      setQuestion(buildQuestion(nextWord, nextItem, words));
+      setQuestion(buildQuestion(nextWord, nextItem, words, language));
       resetQuestionState();
       setStage('question');
       setItem(nextItem);
       return true;
     },
-    [resetQuestionState, snapshot.wordById, words],
+    [language, resetQuestionState, snapshot.wordById, words],
   );
 
   useEffect(() => {
@@ -676,14 +676,20 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
               <>
                 <p className="eyebrow">选择正确释义</p>
                 <h1 className="prompt-word" lang={isJapanese ? 'ja' : 'en'}>{question.prompt}</h1>
+                {isJapanese ? (
+                  <p className="question-note">本题默认只显示假名，避免汉字直接提示中文；作答后显示完整词形。</p>
+                ) : null}
               </>
             ) : null}
             {question.type === 'zh-en-choice' ? (
               <>
-                <p className="eyebrow">选择对应{isJapanese ? '日文' : '英文'}</p>
+                <p className="eyebrow">选择对应{isJapanese ? '读音' : '英文'}</p>
                 <div className="prompt-definition">
                   <Definition value={question.prompt} />
                 </div>
+                {isJapanese ? (
+                  <p className="question-note">选项只显示假名读音；作答后显示完整词形。</p>
+                ) : null}
               </>
             ) : null}
             {question.type === 'recall' ? (
@@ -691,6 +697,9 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                 <p className="eyebrow">主动回忆</p>
                 <h1 className="prompt-word" lang={isJapanese ? 'ja' : 'en'}>{question.prompt}</h1>
                 <p className="muted prompt-hint">先不要看答案，在脑中回忆它的词性和中文释义。</p>
+                {isJapanese ? (
+                  <p className="question-note">本题默认只显示假名，避免汉字直接提示中文；作答后显示完整词形。</p>
+                ) : null}
               </>
             ) : null}
             {question.type === 'spelling' ? (
@@ -703,6 +712,36 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                   <p className="case-note">这个词条区分大小写，请注意书写。</p>
                 ) : null}
               </>
+            ) : null}
+
+            {question.promptHint ? (
+              <div className="kana-hint-row">
+                {showHint ? (
+                  <span className="hint-text">
+                    原词：
+                    <span lang={isJapanese ? 'ja' : undefined}>{question.promptHint}</span>
+                  </span>
+                ) : (
+                  <span className="muted small">
+                    该假名可能对应多个词；显示原词会记为使用提示，并影响本次掌握判定。
+                  </span>
+                )}
+                {showHint ? (
+                  <span className="tag">已使用提示</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => {
+                      setHintUsed(true);
+                      setShowHint(true);
+                    }}
+                    disabled={submitting}
+                  >
+                    显示原词
+                  </button>
+                )}
+              </div>
             ) : null}
 
             {question.choices.length > 0 ? (
