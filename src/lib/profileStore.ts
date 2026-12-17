@@ -11,7 +11,9 @@ import {
   isRetryWorthy,
   makeRetryItem,
   retryInsertIndex,
+  retryInsertIndexForQueue,
 } from './study';
+import { planRoundId } from './rounds';
 import { localDateKey } from './time';
 import type {
   AnswerEvent,
@@ -617,12 +619,72 @@ export class ProfileStore {
     }
   }
 
-  private pruneQueue(queue: LearnItem[], completedEffective: Set<string>, completedAny: Set<string>): LearnItem[] {
+  private pruneQueue(
+    queue: LearnItem[],
+    completedEffective: Set<string>,
+    completedAny: Set<string>,
+    date: string,
+  ): LearnItem[] {
     return queue.filter((item) => {
+      // 新词预览只服务于尚未正式学习的新词；别的设备已完成正式词条的预览可以移除。
+      if (item.mode === 'preview') {
+        return !completedEffective.has(planRoundId(date, 'plan-new', item.wordId));
+      }
       if (item.phase === 'retry') return true;
       if (item.phase === 'practice') return !completedAny.has(item.roundId);
       return !completedEffective.has(item.roundId);
     });
+  }
+
+  /**
+   * 同步会话里的预览计数。旧版会话没有这些字段；旧格式会在迁移时重建。
+   */
+  private adjustPreviewCounters(session: LearnSession, reset = false): void {
+    const remaining = session.queue.filter((item) => item.mode === 'preview').length;
+    if (reset) {
+      session.previewDone = 0;
+      session.previewTotal = remaining;
+      return;
+    }
+    if (
+      remaining > 0 ||
+      session.previewTotal !== undefined ||
+      session.previewDone !== undefined
+    ) {
+      const done = session.previewDone ?? 0;
+      session.previewDone = done;
+      session.previewTotal = done + remaining;
+    }
+  }
+
+  /**
+   * 旧会话中，新词先显示卡片再立刻检测（mode=learn）。在当前版本里，
+   * 改为一律先整体预览（mode=preview）再检测；会话恢复时迁移一次。
+   * 迁移会保留尚未完成的重测项，避免用户在更新后丢掉纠错练习。
+   */
+  private migrateLegacySession(session: LearnSession, plan: PlanGeneratedEvent, date: string): LearnSession {
+    const pendingRetries = session.queue.filter((item) => item.phase === 'retry');
+    const rebuilt = buildLearningSessionQueue({
+      words: this.options.words,
+      state: this.currentDerived as DerivedProfile,
+      plan,
+      date,
+    });
+    if (pendingRetries.length > 0) {
+      let lastPreview = -1;
+      for (let i = 0; i < rebuilt.length; i += 1) {
+        if (rebuilt[i].mode === 'preview') lastPreview = i;
+      }
+      const insertAt =
+        lastPreview >= 0 ? lastPreview + 1 : retryInsertIndex(rebuilt.length);
+      rebuilt.splice(insertAt, 0, ...pendingRetries);
+    }
+    return {
+      ...session,
+      queue: rebuilt,
+      previewDone: 0,
+      previewTotal: rebuilt.filter((item) => item.mode === 'preview').length,
+    };
   }
 
   async startOrResumeSession(): Promise<StartSessionResult> {
@@ -648,7 +710,12 @@ export class ProfileStore {
         this.currentSession.queue,
         completedEffective,
         completedAny,
+        date,
       );
+      this.adjustPreviewCounters(this.currentSession);
+      if (this.currentSession.queue.some((item) => item.mode === 'learn')) {
+        this.currentSession = this.migrateLegacySession(this.currentSession, plan, date);
+      }
     } else if (this.currentSession) {
       this.currentSession = null;
     }
@@ -671,6 +738,8 @@ export class ProfileStore {
         startedAt: new Date().toISOString(),
         queue: built,
         config: plan.config,
+        previewDone: 0,
+        previewTotal: built.filter((item) => item.mode === 'preview').length,
       };
     }
 
@@ -683,6 +752,36 @@ export class ProfileStore {
     return this.currentSession?.queue[0] ?? null;
   }
 
+  /**
+   * 完成一张“新词预览”卡片。预览不产生作答事件，也不影响 FSRS/掌握度；
+   * 只推进本机会话队列和预览计数，关掉页面后仍能接着预览。
+   */
+  async completePreview(item: LearnItem): Promise<void> {
+    if (!this.canLearn) throw new Error('当前存档只读。');
+    if (!this.currentSession) throw new Error('没有进行中的学习会话。');
+    if (item.mode !== 'preview') throw new Error('当前项目不是新词预览。');
+    const queue = this.currentSession.queue;
+    const index = queue.findIndex((candidate) => candidate.id === item.id);
+    if (index < 0) throw new Error('这张预览卡片已经不在当前队列中，请返回首页重新进入。');
+    const remaining = queue.filter((_, i) => i !== index);
+    if (remaining.length === 0) {
+      this.currentSession = null;
+    } else {
+      const session = this.currentSession;
+      this.currentSession = {
+        ...session,
+        queue: remaining,
+        previewDone: (session.previewDone ?? 0) + 1,
+        previewTotal:
+          session.previewTotal ??
+          (session.previewDone ?? 0) + 1 +
+            remaining.filter((candidate) => candidate.mode === 'preview').length,
+      };
+    }
+    await this.persistSession();
+    this.emit();
+  }
+
   async submitAnswer(
     item: LearnItem,
     question: QuestionSnapshot,
@@ -691,6 +790,7 @@ export class ProfileStore {
   ): Promise<SubmitAnswerResult> {
     if (!this.canLearn) throw new Error('当前存档只读。');
     if (!this.currentSession) throw new Error('没有进行中的学习会话。');
+    if (item.mode === 'preview') throw new Error('新词预览卡片不能作为正式作答提交。');
     const queue = this.currentSession.queue;
     const index = queue.findIndex((candidate) => candidate.id === item.id);
     if (index < 0) throw new Error('这道题已经不在当前队列中，请返回首页重新进入。');
@@ -734,7 +834,7 @@ export class ProfileStore {
     if (willRetry) {
       const retry = makeRetryItem(item, word, item.questionType);
       retry.sourceEventId = event.id;
-      remaining.splice(retryInsertIndex(remaining.length), 0, retry);
+      remaining.splice(retryInsertIndexForQueue(remaining), 0, retry);
     }
     if (remaining.length > 0) {
       this.currentSession = { ...this.currentSession, queue: remaining };

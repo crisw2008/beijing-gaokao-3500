@@ -245,7 +245,8 @@ export interface LearnItem {
   phase: Phase;
   roundId: string;
   questionType: QuestionType;
-  mode: 'learn' | 'question';
+  /** learn 为旧版卡片+即时检测；preview 为新版先整体预览；question 为普通题目 */
+  mode: 'learn' | 'question' | 'preview';
   group?: number;
   retryOf?: string;
   sourceEventId?: string;
@@ -258,6 +259,10 @@ export interface LearnSession {
   startedAt: string;
   queue: LearnItem[];
   config: SchedulerSnapshot;
+  /** 新词整体预览总数（旧会话可能没有） */
+  previewTotal?: number;
+  /** 已完成的新词预览数（只保存本机会话，不写入正式学习日志） */
+  previewDone?: number;
 }
 
 export type SyncState = 'disconnected' | 'offline' | 'syncing' | 'synced' | 'pending' | 'error';

@@ -2040,6 +2040,14 @@ h3 {
   padding: 26px 24px 22px;
 }
 
+.preview-card {
+  border-color: var(--line-strong);
+}
+
+.preview-card .eyebrow {
+  color: var(--accent);
+}
+
 .word-card .card-heading {
   margin-bottom: 0;
 }

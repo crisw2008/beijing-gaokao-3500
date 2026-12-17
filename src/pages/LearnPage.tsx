@@ -11,7 +11,7 @@ import type {
 } from '../lib/types';
 import { Definition, Icon, Phonetic, ProgressBar, Spinner, SyncChip } from '../ui/shared';
 
-type Stage = 'card' | 'question' | 'feedback' | 'summary';
+type Stage = 'preview' | 'card' | 'question' | 'feedback' | 'summary';
 
 export interface LearnPageProps {
   store: ProfileStore;
@@ -31,7 +31,15 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+function stageForItem(item: LearnItem | null): Stage {
+  if (!item) return 'summary';
+  if (item.mode === 'preview') return 'preview';
+  if (item.mode === 'learn') return 'card';
+  return 'question';
+}
+
 function questionContext(item: LearnItem): string {
+  if (item.mode === 'preview') return '新词预览';
   if (item.phase === 'retry') return '错词重测';
   if (item.intent === 'plan-review') return '到期复习';
   if (item.intent === 'plan-new') return `新词 · 第 ${item.group ?? 1} 组`;
@@ -65,14 +73,12 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
   const initialItem = store.getCurrentItem();
   const initialWord = initialItem ? snapshot.wordById.get(initialItem.wordId) : undefined;
   const initialQuestion =
-    initialItem && initialItem.mode !== 'learn' && initialWord
+    initialItem && initialItem.mode === 'question' && initialWord
       ? buildQuestion(initialWord, initialItem, words)
       : null;
 
   const [item, setItem] = useState<LearnItem | null>(initialItem);
-  const [stage, setStage] = useState<Stage>(
-    initialItem ? (initialItem.mode === 'learn' ? 'card' : 'question') : 'summary',
-  );
+  const [stage, setStage] = useState<Stage>(() => stageForItem(initialItem));
   const [question, setQuestion] = useState<QuestionSnapshot | null>(initialQuestion);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [textAnswer, setTextAnswer] = useState('');
@@ -92,6 +98,19 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
   const derived = snapshot.derived;
   const progress = derived?.todayProgress;
   const summary = derived ? derived.days.get(derived.today) : undefined;
+
+  const activePreviewDone = snapshot.session?.previewDone ?? 0;
+  const remainingPreviews =
+    snapshot.session?.queue.filter((entry) => entry.mode === 'preview').length ?? 0;
+  const previewTotal =
+    snapshot.session?.previewTotal ?? activePreviewDone + remainingPreviews;
+  const previewIndex =
+    previewTotal > 0 ? Math.min(previewTotal, activePreviewDone + 1) : 0;
+  const previewPercent = previewTotal > 0 ? (activePreviewDone / previewTotal) * 100 : 0;
+  const isLastPreview =
+    stage === 'preview' &&
+    (remainingPreviews <= 1 ||
+      (previewTotal > 0 && activePreviewDone + 1 >= previewTotal));
 
   const resetQuestionState = useCallback(() => {
     setSelectedChoice(null);
@@ -130,6 +149,50 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
     startQuestion(item);
   }, [item, startQuestion]);
 
+  const enterItem = useCallback(
+    (nextItem: LearnItem): boolean => {
+      if (nextItem.mode === 'question') {
+        return startQuestion(nextItem);
+      }
+      const nextWord = snapshot.wordById.get(nextItem.wordId);
+      if (!nextWord) {
+        setQuestion(null);
+        setActionError('找不到卡片对应的词条，请返回首页后重试。');
+        return false;
+      }
+      resetQuestionState();
+      setQuestion(null);
+      setItem(nextItem);
+      setStage(nextItem.mode === 'preview' ? 'preview' : 'card');
+      return true;
+    },
+    [resetQuestionState, snapshot.wordById, startQuestion],
+  );
+
+  const handlePreviewContinue = useCallback(async () => {
+    if (!item || item.mode !== 'preview' || submitting) return;
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await store.completePreview(item);
+      const next = store.getCurrentItem();
+      if (!next) {
+        setItem(null);
+        setQuestion(null);
+        setFeedback(null);
+        setHasNext(false);
+        setSubmittedResponse('');
+        setStage('summary');
+      } else {
+        enterItem(next);
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '记录预览进度时出错，请稍后重试。');
+    } finally {
+      setSubmitting(false);
+    }
+  }, [enterItem, item, store, submitting]);
+
   const openFeedback = useCallback((result: SubmitAnswerResult) => {
     setFeedback(result);
     setHasNext(Boolean(store.getCurrentItem()));
@@ -146,8 +209,8 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
       setStage('summary');
       return;
     }
-    startQuestion(next);
-  }, [startQuestion, store]);
+    enterItem(next);
+  }, [enterItem, store]);
 
   const submitCurrent = useCallback(
     async (
@@ -210,6 +273,12 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
       const tag = target instanceof HTMLElement ? target.tagName : '';
       if (editable) return;
 
+      if (stage === 'preview' && event.key === 'Enter' && tag !== 'BUTTON' && tag !== 'A') {
+        event.preventDefault();
+        if (!submitting) void handlePreviewContinue();
+        return;
+      }
+
       if (stage === 'card' && event.key === 'Enter' && tag !== 'BUTTON' && tag !== 'A') {
         event.preventDefault();
         handleCardContinue();
@@ -245,7 +314,17 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleCardContinue, handleChoiceSubmit, handleNext, handleRecall, question, selectedChoice, stage, submitting]);
+  }, [
+    handleCardContinue,
+    handleChoiceSubmit,
+    handleNext,
+    handlePreviewContinue,
+    handleRecall,
+    question,
+    selectedChoice,
+    stage,
+    submitting,
+  ]);
 
   useEffect(() => {
     if (stage === 'feedback') {
@@ -289,7 +368,19 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
   const totalPlan = progress ? progress.newTotal + progress.reviewTotal : 0;
   const donePlan = progress ? progress.newDone + progress.reviewDone : 0;
   const planPercent = totalPlan > 0 ? (donePlan / totalPlan) * 100 : 100;
-  const context = stage === 'summary' ? '学习小结' : item ? questionContext(item) : '学习';
+  const previewContext =
+    stage === 'preview'
+      ? previewTotal > 0
+        ? `新词预览 · 第 ${previewIndex} / ${previewTotal} 个`
+        : '新词预览'
+      : null;
+  const context =
+    stage === 'summary'
+      ? '学习小结'
+      : previewContext ??
+        (item ? questionContext(item) : '学习');
+  const headerProgressValue = stage === 'preview' ? previewPercent : planPercent;
+  const headerProgressLabel = stage === 'preview' ? '新词预览进度' : '今日计划进度';
 
   if (stage === 'summary') {
     const progressComplete = Boolean(progress?.isComplete);
@@ -460,7 +551,7 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
             <SyncChip sync={snapshot.sync} compact />
           </div>
           <div className="learn-progress">
-            <ProgressBar value={planPercent} label="今日计划进度" />
+            <ProgressBar value={headerProgressValue} label={headerProgressLabel} />
           </div>
         </div>
       </header>
@@ -470,6 +561,61 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
           <div className="alert danger" role="alert">
             {actionError}
           </div>
+        ) : null}
+
+        {stage === 'preview' ? (
+          <>
+            <section
+              className="card word-card preview-card"
+              aria-labelledby="preview-card-title"
+            >
+              <div className="card-heading">
+                <div>
+                  <p className="eyebrow">
+                    {previewTotal > 0
+                      ? `新词预览 · 第 ${previewIndex} / ${previewTotal} 个`
+                      : '新词预览'}
+                  </p>
+                  <h1 id="preview-card-title" className="word-display">
+                    {word.word}
+                  </h1>
+                </div>
+                <span className="tag subtle">{word.kind === 'word' ? '单词' : '短语'}</span>
+              </div>
+              <Phonetic value={word.phonetic} />
+              <Definition value={word.definition} />
+              {word.forms && word.forms.length > 0 ? (
+                <div className="forms">
+                  {word.forms.map((form) => (
+                    <span className="tag" key={form}>
+                      {form}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              <p className="muted small word-card-tip">
+                今天的新词会先整体过一遍；全部看完后再开始逐个学习。
+              </p>
+            </section>
+            <div className="learn-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={() => void handlePreviewContinue()}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <Spinner label="正在继续…" />
+                ) : isLastPreview ? (
+                  '全部看完了，开始学习'
+                ) : (
+                  '看完了，下一个'
+                )}
+                {!submitting ? <Icon name="arrow-right" size={18} /> : null}
+              </button>
+              <p className="keyboard-hint">按 Enter 继续</p>
+            </div>
+          </>
         ) : null}
 
         {stage === 'card' ? (

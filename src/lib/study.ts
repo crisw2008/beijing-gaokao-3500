@@ -4,7 +4,7 @@ import {
 } from './constants';
 import { hashPick, hashString, seededShuffle, uuid } from './hash';
 import { isEvidenceAnswer } from './mastery';
-import { planRoundId, practiceRoundId } from './rounds';
+import { planRoundId, practiceRoundId, previewRoundId } from './rounds';
 import { schedulerSnapshot } from './scheduler';
 import { localDateKey } from './time';
 import type {
@@ -164,6 +164,27 @@ export function buildLearningSessionQueue(input: SessionBuildInput): LearnItem[]
     groups.push(plan.newWordIds.slice(i, i + NEW_WORDS_PER_GROUP));
   }
 
+  // 先把今天所有尚未正式学习的新词逐个预览一遍，再进入逐题学习。
+  // 预览不是作答，不产生 answer 事件，也不推进 FSRS/掌握度。
+  groups.forEach((group, index) => {
+    const groupNo = index + 1;
+    for (const id of group) {
+      const word = wordById.get(id);
+      if (!word) continue;
+      if (doneEffective.has(planRoundId(date, 'plan-new', id))) continue;
+      queue.push({
+        id: uuid(),
+        wordId: id,
+        intent: 'plan-new',
+        phase: 'first',
+        roundId: previewRoundId(date, id),
+        questionType: 'en-zh-choice',
+        mode: 'preview',
+        group: groupNo,
+      });
+    }
+  });
+
   groups.forEach((group, index) => {
     const groupNo = index + 1;
     for (const id of group) {
@@ -178,7 +199,7 @@ export function buildLearningSessionQueue(input: SessionBuildInput): LearnItem[]
         phase: 'first',
         roundId,
         questionType: 'en-zh-choice',
-        mode: 'learn',
+        mode: 'question',
         group: groupNo,
       });
     }
@@ -223,6 +244,19 @@ export function makeRetryItem(
 
 export function retryInsertIndex(queueLength: number): number {
   return Math.min(PLAN_RETRY_GAP, Math.max(0, queueLength));
+}
+
+/**
+ * 重测插入位置。除常规“隔三题”外，插在完整的新词预览块之后，
+ * 避免刚答错一道复习题的重测打断新词逐个预览的顺序。
+ */
+export function retryInsertIndexForQueue(queue: readonly LearnItem[]): number {
+  const base = retryInsertIndex(queue.length);
+  let lastPreviewIndex = -1;
+  for (let i = 0; i < queue.length; i += 1) {
+    if (queue[i].mode === 'preview') lastPreviewIndex = i;
+  }
+  return Math.max(base, lastPreviewIndex + 1);
 }
 
 // ---------------------------------------------------------------------------

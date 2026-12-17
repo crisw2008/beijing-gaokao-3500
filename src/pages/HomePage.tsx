@@ -86,7 +86,7 @@ export function HomePage({
         <p className="eyebrow">{formatFullDate(derived.today)}</p>
         <h1>今日学习</h1>
         <p className="home-lead">
-          先按计划复习到期词，再认识几个新词。每次只做眼前这一小步。
+          先按计划复习到期词，再把今天的新词整体预览一遍，然后逐个学习。每次只做眼前这一小步。
         </p>
         <p className="source-line">
           {meta.title} · 共 {derived.totalWords.toLocaleString('zh-CN')} 条（{meta.counts.words}{' '}

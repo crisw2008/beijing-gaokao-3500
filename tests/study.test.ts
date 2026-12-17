@@ -12,9 +12,10 @@ import {
   isSpellingAccepted,
   makeRetryItem,
   retryInsertIndex,
+  retryInsertIndexForQueue,
   spellingIssues,
 } from '../src/lib/study';
-import { planRoundId, practiceRoundId } from '../src/lib/rounds';
+import { planRoundId, practiceRoundId, previewRoundId } from '../src/lib/rounds';
 import type { LearnItem, QuestionSnapshot } from '../src/lib/types';
 import { DEFAULT_TEST_SETTINGS, makeAnswer, makeDerived, makePlan, makeWord, makeWordState } from './fixtures';
 
@@ -118,6 +119,23 @@ describe('评分与重测队列', () => {
     expect(retryInsertIndex(10)).toBe(3);
     expect(retryInsertIndex(0)).toBe(0);
 
+    const previewQueue = [
+      item({ id: 'p1', mode: 'preview' }),
+      item({ id: 'p2', mode: 'preview' }),
+      item({ id: 'p3', mode: 'preview' }),
+      item({ id: 'p4', mode: 'preview' }),
+      item({ id: 'q1', mode: 'question' }),
+    ];
+    expect(retryInsertIndexForQueue(previewQueue)).toBe(4);
+    expect(
+      retryInsertIndexForQueue([
+        item({ id: 'q1', mode: 'question' }),
+        item({ id: 'q2', mode: 'question' }),
+        item({ id: 'q3', mode: 'question' }),
+        item({ id: 'q4', mode: 'question' }),
+      ]),
+    ).toBe(3);
+
     const wrong = evaluateObjective(snapshot({ type: 'en-zh-choice' }), 'a');
     expect(isRetryWorthy(wrong, 'first', wrong.grade)).toBe(true);
     expect(isRetryWorthy(wrong, 'retry', wrong.grade)).toBe(false);
@@ -172,30 +190,42 @@ describe('每日计划与学习队列', () => {
     expect(payload.config.desiredRetention).toBe(0.9);
   });
 
-  it('复习先于新词；新词按 5 个一组，组后立刻进行组内巩固', () => {
+  it('复习后先整体预览全部新词，再按 5 个一组检测并做组内巩固', () => {
     const words = Array.from({ length: 8 }, (_, index) => makeWord(`w${index + 1}`));
     const plan = makePlan({
       newWordIds: ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7'],
       reviewWordIds: ['w8'],
     });
+    const date = '2026-12-16';
     const queue = buildLearningSessionQueue({
       words,
       state: makeDerived([makeWordState('w8')]),
       plan,
-      date: '2026-12-16',
+      date,
     });
-    expect(queue).toHaveLength(1 + 5 + 5 + 2 + 2);
+    // 1 复习 + 7 新词预览 + (5 检测 + 5 巩固) + (2 检测 + 2 巩固)
+    expect(queue).toHaveLength(1 + 7 + 5 + 5 + 2 + 2);
     expect(queue[0].intent).toBe('plan-review');
+    expect(queue.slice(1, 8).every((entry) => entry.mode === 'preview')).toBe(true);
+    expect(queue.slice(1, 8).map((entry) => entry.wordId)).toEqual(plan.newWordIds);
+    expect(queue[1].roundId).toBe(previewRoundId(date, 'w1'));
     expect(queue[1].intent).toBe('plan-new');
-    expect(queue[1].mode).toBe('learn');
-    expect(queue[1].questionType).toBe('en-zh-choice');
-    expect(queue[1].group).toBe(1);
-    const practiceStart = 1 + 5;
+    expect(queue[1].phase).toBe('first');
+
+    const formalStart = 1 + 7;
+    expect(queue[formalStart].mode).toBe('question');
+    expect(queue[formalStart].intent).toBe('plan-new');
+    expect(queue[formalStart].questionType).toBe('en-zh-choice');
+    expect(queue[formalStart].roundId).toBe(planRoundId(date, 'plan-new', 'w1'));
+    expect(queue[formalStart].group).toBe(1);
+
+    const practiceStart = formalStart + 5;
     expect(queue[practiceStart].phase).toBe('practice');
     expect(queue[practiceStart].questionType).toBe('recall');
     expect(queue[practiceStart].group).toBe(1);
-    expect(queue[practiceStart].roundId).toBe(practiceRoundId('2026-12-16', 'w1', 1));
+    expect(queue[practiceStart].roundId).toBe(practiceRoundId(date, 'w1', 1));
     expect(queue[practiceStart + 5].intent).toBe('plan-new');
+    expect(queue[practiceStart + 5].mode).toBe('question');
     expect(queue[practiceStart + 5].group).toBe(2);
   });
 
@@ -221,7 +251,13 @@ describe('每日计划与学习队列', () => {
     const queue = buildLearningSessionQueue({ words, state, plan, date });
     expect(queue.some((i) => i.wordId === 'w1' && i.phase === 'first')).toBe(false);
     expect(queue.some((i) => i.wordId === 'w1' && i.phase === 'practice')).toBe(true);
-    expect(queue.filter((i) => i.intent === 'plan-new')).toHaveLength(2);
+    expect(queue.filter((i) => i.mode === 'preview').map((i) => i.wordId)).toEqual([
+      'w2',
+      'w3',
+    ]);
+    expect(
+      queue.filter((i) => i.intent === 'plan-new' && i.mode === 'question'),
+    ).toHaveLength(2);
   });
 });
 

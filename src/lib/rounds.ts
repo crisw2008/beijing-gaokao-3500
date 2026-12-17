@@ -12,6 +12,11 @@ export function extraNewRoundId(date: string, wordId: string): string {
   return `extra-new|${date}|${wordId}`;
 }
 
+/** 新词整体预览不是正式作答轮次，但仍使用稳定 id 便于会话恢复和去重。 */
+export function previewRoundId(date: string, wordId: string): string {
+  return `preview|${date}|${wordId}`;
+}
+
 export function practiceRoundId(date: string, wordId: string, group: number, suffix = ''): string {
   return `practice|${date}|${wordId}|${group}${suffix ? `|${suffix}` : ''}`;
 }
