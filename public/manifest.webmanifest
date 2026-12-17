@@ -1,7 +1,7 @@
 {
-  "name": "词轴 · 高考英语词汇",
+  "name": "词轴 · 英语与日语词汇",
   "short_name": "词轴",
-  "description": "高考英语词汇每日学习与间隔复习，学习记录自动保存在 GitHub 私有存档仓库。",
+  "description": "高考英语、CET-4 与日语 N5–N4 词汇每日学习与间隔复习，学习记录自动保存在 GitHub 私有存档仓库。",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": "./",

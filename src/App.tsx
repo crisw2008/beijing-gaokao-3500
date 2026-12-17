@@ -13,9 +13,19 @@ import {
   type StoredConnection,
   type ThemeChoice,
 } from './lib/connection';
-import { loadWordData } from './lib/data';
+import {
+  ADMIN_BANKS,
+  ADMIN_BANK_IDS,
+  GAOKAO_BANK_ID,
+  getBankDefinition,
+  loadAdminBankChoice,
+  saveAdminBankChoice,
+  type BankDefinition,
+  type BankId,
+} from './lib/banks';
+import { loadBankData } from './lib/data';
 import { ProfileStore, type StoreSnapshot } from './lib/profileStore';
-import type { Role, Word, WordData, WordMeta } from './lib/types';
+import type { Word, WordData } from './lib/types';
 import { AdminPage } from './pages/AdminPage';
 import { HomePage } from './pages/HomePage';
 import { LearnPage } from './pages/LearnPage';
@@ -34,41 +44,41 @@ const NAV_ITEMS: Array<{ view: View; label: string; icon: IconName }> = [
   { view: 'me', label: '我的', icon: 'user' },
 ];
 
-function inputConnection(connection: StoredConnection) {
-  const ownRole = connection.role;
-  const learner = {
-    actorRole: ownRole,
-    repoRole: ownRole,
+function buildStore(
+  connection: StoredConnection,
+  words: Word[],
+  purpose: 'own' | 'viewer',
+  bankId?: BankId,
+): ProfileStore {
+  const base = {
     owner: connection.owner,
     adminRepo: connection.adminRepo,
     learnerRepo: connection.learnerRepo,
     token: connection.token,
-    canLearn: true,
+  };
+  if (purpose === 'own') {
+    return new ProfileStore({
+      ...base,
+      actorRole: connection.role,
+      repoRole: connection.role,
+      canLearn: true,
+      canWrite: true,
+      autoPlan: true,
+      // 学习者的高考存档沿用原作用域；管理员自己的词库按 bankId 隔离。
+      bankId: connection.role === 'admin' ? bankId : undefined,
+      words,
+    });
+  }
+  if (connection.role !== 'admin') throw new Error('当前身份没有管理员查看存档。');
+  return new ProfileStore({
+    ...base,
+    actorRole: 'admin',
+    repoRole: 'learner',
+    canLearn: false,
     canWrite: true,
-    autoPlan: true,
-  } as const;
-  const viewer =
-    connection.role === 'admin'
-      ? ({
-          actorRole: 'admin' as Role,
-          repoRole: 'learner' as Role,
-          owner: connection.owner,
-          adminRepo: connection.adminRepo,
-          learnerRepo: connection.learnerRepo,
-          token: connection.token,
-          canLearn: false,
-          canWrite: true,
-          autoPlan: false,
-        } as const)
-      : null;
-  return { learner, viewer };
-}
-
-function buildStore(connection: StoredConnection, words: Word[], purpose: 'own' | 'viewer'): ProfileStore {
-  const { learner, viewer } = inputConnection(connection);
-  const opts = purpose === 'own' ? learner : viewer;
-  if (!opts) throw new Error('当前身份没有管理员查看存档。');
-  return new ProfileStore({ ...opts, words });
+    autoPlan: false,
+    words,
+  });
 }
 
 function BootScreen({ text }: { text: string }): React.ReactElement {
@@ -142,6 +152,9 @@ function Shell({
   viewerStore,
   viewerSnapshot,
   wordData,
+  bank,
+  bankChoices,
+  onBankChange,
   theme,
   onThemeChange,
   onDisconnect,
@@ -152,6 +165,9 @@ function Shell({
   viewerStore: ProfileStore | null;
   viewerSnapshot: StoreSnapshot | null;
   wordData: WordData;
+  bank: BankDefinition;
+  bankChoices: BankDefinition[];
+  onBankChange: (bankId: BankId) => void;
   theme: ThemeChoice;
   onThemeChange: (theme: ThemeChoice) => void;
   onDisconnect: () => void;
@@ -209,6 +225,10 @@ function Shell({
           starting={starting}
           onStart={() => void handleStart()}
           onSync={handleSync}
+          bankShortLabel={bank.shortLabel}
+          bankChoices={bankChoices.map((item) => ({ id: item.id, label: item.label }))}
+          activeBankId={connection.role === 'admin' ? bank.id : undefined}
+          onBankChange={onBankChange}
         />
       ) : null}
 
@@ -217,21 +237,23 @@ function Shell({
           store={ownStore}
           snapshot={ownSnapshot}
           words={wordData.words}
+          language={bank.language}
           onExit={() => setView('home')}
         />
       ) : null}
 
       {view === 'library' ? (
-        <LibraryPage snapshot={ownSnapshot} meta={wordData.meta} />
+        <LibraryPage snapshot={ownSnapshot} meta={wordData.meta} language={bank.language} />
       ) : null}
 
-      {view === 'stats' ? <StatsPage snapshot={ownSnapshot} /> : null}
+      {view === 'stats' ? <StatsPage snapshot={ownSnapshot} language={bank.language} /> : null}
 
       {view === 'me' ? (
         <MePage
           snapshot={ownSnapshot}
           store={ownStore}
           meta={wordData.meta}
+          bank={bank}
           theme={theme}
           onThemeChange={onThemeChange}
           onDisconnect={onDisconnect}
@@ -292,7 +314,8 @@ function Shell({
 
 export default function App(): React.ReactElement {
   const [connection, setConnection] = useState<StoredConnection | null>(() => loadConnection());
-  const [wordData, setWordData] = useState<WordData | null>(null);
+  const [wordBanks, setWordBanks] = useState<Partial<Record<BankId, WordData>>>({});
+  const [adminBankId, setAdminBankId] = useState<BankId>(() => loadAdminBankChoice());
   const [wordError, setWordError] = useState<string | null>(null);
   const [wordReload, setWordReload] = useState(0);
   const [theme, setTheme] = useState<ThemeChoice>(() => loadThemeChoice());
@@ -308,14 +331,32 @@ export default function App(): React.ReactElement {
     () => localStorage.getItem(STORAGE_KEYS.learnerNotice) === '1',
   );
 
-  const meta: WordMeta | null = wordData?.meta ?? null;
+  const selectedBankId: BankId = connection?.role === 'admin' ? adminBankId : GAOKAO_BANK_ID;
+  const ownBank = getBankDefinition(selectedBankId);
+  const ownWordData = wordBanks[selectedBankId] ?? null;
 
   useEffect(() => {
+    if (!connection) {
+      setWordBanks({});
+      setWordError(null);
+      return;
+    }
     let active = true;
+    setWordBanks({});
     setWordError(null);
-    loadWordData()
-      .then((data) => {
-        if (active) setWordData(data);
+    const bankIds: BankId[] =
+      connection.role === 'admin' ? [GAOKAO_BANK_ID, ...ADMIN_BANK_IDS] : [GAOKAO_BANK_ID];
+    Promise.all(
+      bankIds.map(async (bankId) => {
+        const data = await loadBankData(bankId);
+        return [bankId, data] as const;
+      }),
+    )
+      .then((loaded) => {
+        if (!active) return;
+        const next: Partial<Record<BankId, WordData>> = {};
+        for (const [bankId, data] of loaded) next[bankId] = data;
+        setWordBanks(next);
       })
       .catch((error) => {
         if (active) setWordError(error instanceof Error ? error.message : '词库加载失败。');
@@ -323,7 +364,7 @@ export default function App(): React.ReactElement {
     return () => {
       active = false;
     };
-  }, [wordReload]);
+  }, [connection, wordReload]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -338,7 +379,17 @@ export default function App(): React.ReactElement {
   }, [theme]);
 
   useEffect(() => {
-    if (!connection || !wordData) {
+    if (!connection) {
+      setOwnStore(null);
+      setOwnSnapshot(null);
+      setViewerStore(null);
+      setViewerSnapshot(null);
+      setStoreError(null);
+      return;
+    }
+    const ownData = wordBanks[selectedBankId];
+    const gaokaoData = wordBanks[GAOKAO_BANK_ID];
+    if (!ownData || (connection.role === 'admin' && !gaokaoData)) {
       setOwnStore(null);
       setOwnSnapshot(null);
       setViewerStore(null);
@@ -348,8 +399,16 @@ export default function App(): React.ReactElement {
     }
     let active = true;
     setStoreError(null);
-    const own = buildStore(connection, wordData.words, 'own');
-    const viewer = connection.role === 'admin' ? buildStore(connection, wordData.words, 'viewer') : null;
+    const own = buildStore(
+      connection,
+      ownData.words,
+      'own',
+      connection.role === 'admin' ? selectedBankId : undefined,
+    );
+    const viewer =
+      connection.role === 'admin' && gaokaoData
+        ? buildStore(connection, gaokaoData.words, 'viewer')
+        : null;
     setOwnStore(own);
     setOwnSnapshot(own.getSnapshot());
     setViewerStore(viewer);
@@ -376,11 +435,24 @@ export default function App(): React.ReactElement {
       own.dispose();
       viewer?.dispose();
     };
-  }, [connection, wordData]);
+  }, [connection, selectedBankId, wordBanks]);
 
   const handleThemeChange = (next: ThemeChoice) => {
     setTheme(next);
     saveThemeChoice(next);
+  };
+
+  const handleAdminBankChange = (next: BankId) => {
+    if (connection?.role !== 'admin' || next === adminBankId) return;
+    if (!ADMIN_BANK_IDS.includes(next)) return;
+    saveAdminBankChoice(next);
+    setAdminBankId(next);
+    // 旧词库的 store 立即卸载，等新词库的独立存档初始化完成再显示页面。
+    setOwnStore(null);
+    setOwnSnapshot(null);
+    setViewerStore(null);
+    setViewerSnapshot(null);
+    setStoreError(null);
   };
 
   const handleDisconnect = () => {
@@ -408,6 +480,8 @@ export default function App(): React.ReactElement {
     );
   }
 
+  const meta = ownWordData?.meta ?? null;
+
   if (wordError) {
     return (
       <FatalScreen
@@ -427,7 +501,7 @@ export default function App(): React.ReactElement {
     );
   }
 
-  if (!wordData || !ownStore || !ownSnapshot) {
+  if (!ownWordData || !ownStore || !ownSnapshot) {
     return <BootScreen text="正在准备词库与存档…" />;
   }
 
@@ -462,7 +536,7 @@ export default function App(): React.ReactElement {
     return <BootScreen text="正在读取学习者存档…" />;
   }
 
-  if (wordError || wordData.words.length === 0 || !meta || !themeInitialized) {
+  if (ownWordData.words.length === 0 || !meta || !themeInitialized) {
     return <BootScreen text="正在准备词库与存档…" />;
   }
 
@@ -477,7 +551,10 @@ export default function App(): React.ReactElement {
       ownSnapshot={ownSnapshot}
       viewerStore={viewerStore}
       viewerSnapshot={viewerSnapshot}
-      wordData={wordData}
+      wordData={ownWordData}
+      bank={ownBank}
+      bankChoices={connection.role === 'admin' ? ADMIN_BANKS : []}
+      onBankChange={handleAdminBankChange}
       theme={theme}
       onThemeChange={handleThemeChange}
       onDisconnect={handleDisconnect}

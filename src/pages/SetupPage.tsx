@@ -92,7 +92,7 @@ export function SetupPage({ onConnected }: SetupPageProps): React.ReactElement {
           <span className="brand-axis" />
           <span className="brand-dot" />
         </div>
-        <p className="eyebrow">高考英语词汇 · 每日间隔复习</p>
+        <p className="eyebrow">英语 / 日语词汇 · 每日间隔复习</p>
         <h1>{APP_NAME}</h1>
         <p className="setup-lead">
           把每天的词汇安排进一条清楚、可回看的轴线里。
@@ -268,11 +268,13 @@ export function SetupPage({ onConnected }: SetupPageProps): React.ReactElement {
       </details>
 
       <section className="setup-notes">
-        <h3>关于这份词库</h3>
+        <h3>关于词库</h3>
         <p>
-          词表来自指定的《高考英语词汇 3500 词（精校版）》，逐条检查过词头、释义和音标。
-          原表并不是官方北京高考词汇表，实际整理结果共 4206 条（3761 个单词和 445 个短语），
-          页面会按真实内容显示进度。
+          管理员账号可在首页的「学习词库」中切换 CET-4 英语（6,110 条）与日语 N5–N4（1,303 条）；
+          学习者账号继续使用已审核的高考英语词库。每个词库都有独立的计划、进度与存档，切换不会删除另一个词库的数据。
+        </p>
+        <p>
+          新词库逐条核对了词头、读音、词性和释义，数据来源、许可与核对记录见项目文档。
         </p>
         <p className="setup-foot">
           {APP_NAME} v{APP_VERSION} · 本地优先 · GitHub 私有存档

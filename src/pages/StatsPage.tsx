@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import type { BankLanguage } from '../lib/banks';
 import { LEVEL_LABEL } from '../lib/constants';
 import type { StoreSnapshot } from '../lib/profileStore';
 import { addDays, endOfDayMs, formatDuration, localDateKey, startOfDayMs } from '../lib/time';
@@ -19,7 +20,13 @@ function barHeight(value: number, max: number): string {
   return `${Math.max(3, Math.round((value / max) * 100))}%`;
 }
 
-export function StatsPage({ snapshot }: { snapshot: StoreSnapshot }): React.ReactElement {
+export function StatsPage({
+  snapshot,
+  language,
+}: {
+  snapshot: StoreSnapshot;
+  language: BankLanguage;
+}): React.ReactElement {
   const derived = snapshot.derived;
   const stats = useMemo(() => {
     if (!derived) return null;
@@ -158,7 +165,9 @@ export function StatsPage({ snapshot }: { snapshot: StoreSnapshot }): React.Reac
           </span>
         </div>
         <div className="card metric-card">
-          <span className="metric-label">独立拼写正确率</span>
+          <span className="metric-label">
+            {language === 'ja' ? '独立书写正确率' : '独立拼写正确率'}
+          </span>
           <span className="metric-value">
             {percentText(stats.spellingCorrect, stats.spellingAttempts)}
           </span>

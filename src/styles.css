@@ -24,6 +24,11 @@
     "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-word: "Iowan Old Style", "Palatino Linotype", "Palatino", "Charter", Georgia,
     "Songti SC", "SimSun", serif;
+  --font-jp-word: "Iowan Old Style", "Palatino Linotype", "Palatino", "Charter", Georgia,
+    "Hiragino Mincho ProN", "Yu Mincho", "MS PMincho", "MS Mincho", "Noto Serif JP",
+    "Songti SC", "SimSun", serif;
+  --font-jp-sans: "Avenir Next", "Segoe UI", "Hiragino Sans", "Yu Gothic", "Yu Gothic UI",
+    "MS Gothic", "Noto Sans JP", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --radius: 18px;
   --radius-sm: 12px;
   --max-page: 1020px;
@@ -993,6 +998,34 @@ h3 {
   color: var(--text-faint);
   font-size: 0.7rem;
   line-height: 1.3;
+}
+
+.bank-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 24px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-elev);
+}
+
+.bank-switch-copy {
+  min-width: 0;
+}
+
+.bank-switch-copy .eyebrow {
+  margin: 0 0 3px;
+}
+
+.bank-switch-copy p:last-child {
+  margin: 0;
+}
+
+.bank-segment {
+  flex-shrink: 0;
 }
 
 .home-hero {
@@ -2052,6 +2085,19 @@ h3 {
   margin-bottom: 0;
 }
 
+.word-display[lang="ja"],
+.prompt-word[lang="ja"],
+.word-row-word[lang="ja"],
+.modal-word[lang="ja"],
+.reveal-word[lang="ja"] {
+  font-family: var(--font-jp-word);
+}
+
+input[lang="ja"],
+.choice-text[lang="ja"] {
+  font-family: var(--font-jp-sans);
+}
+
 .word-display {
   margin: 0;
   font-family: var(--font-word);
@@ -2648,6 +2694,18 @@ h3 {
 
   .home-top {
     margin-bottom: 24px;
+  }
+
+  .bank-switch {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 20px;
+  }
+
+  .bank-segment {
+    align-self: flex-start;
+    flex-wrap: wrap;
   }
 
   .overview-grid {

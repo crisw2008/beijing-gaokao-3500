@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import type { BankId } from '../lib/banks';
 import { APP_NAME } from '../lib/constants';
 import type { DaySummary, WordMeta } from '../lib/types';
 import type { StoreSnapshot } from '../lib/profileStore';
@@ -16,6 +17,10 @@ export interface HomePageProps {
   starting: boolean;
   onStart: () => void;
   onSync: () => void;
+  bankShortLabel: string;
+  bankChoices: Array<{ id: BankId; label: string }>;
+  activeBankId?: BankId;
+  onBankChange: (bankId: BankId) => void;
 }
 
 export function HomePage({
@@ -24,6 +29,10 @@ export function HomePage({
   starting,
   onStart,
   onSync,
+  bankShortLabel,
+  bankChoices,
+  activeBankId,
+  onBankChange,
 }: HomePageProps): React.ReactElement {
   const derived = snapshot.derived;
   const wrongCount = useMemo(() => {
@@ -76,11 +85,35 @@ export function HomePage({
           </span>
           <span>
             <span className="wordmark-name">{APP_NAME}</span>
-            <span className="wordmark-sub">高考英语词汇</span>
+            <span className="wordmark-sub">{bankShortLabel}</span>
           </span>
         </div>
         <SyncChip sync={snapshot.sync} onClick={onSync} compact />
       </header>
+
+      {bankChoices.length > 1 && activeBankId ? (
+        <section className="bank-switch" aria-label="学习词库">
+          <div className="bank-switch-copy">
+            <p className="eyebrow">学习词库</p>
+            <p className="muted small">每个词库有独立计划、进度和存档；切换不会删除另一个词库的数据。</p>
+          </div>
+          <div className="segmented bank-segment" role="radiogroup" aria-label="选择学习词库">
+            {bankChoices.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                role="radio"
+                aria-checked={choice.id === activeBankId}
+                className={choice.id === activeBankId ? 'active' : ''}
+                onClick={() => onBankChange(choice.id)}
+                disabled={starting}
+              >
+                {choice.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="home-hero">
         <p className="eyebrow">{formatFullDate(derived.today)}</p>

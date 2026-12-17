@@ -553,21 +553,22 @@ function isSubsequence(short: string, long: string): boolean {
   return i === short.length;
 }
 
-export function spellingIssues(correct: string, user: string): string[] {
+export function spellingIssues(correct: string, user: string, language: 'en' | 'ja' = 'en'): string[] {
   const c = compactSpelling(correct);
   const u = compactSpelling(user);
   if (!u || u === c) return [];
   if (u === c) return [];
+  const unit = language === 'ja' ? '字符' : '字母';
   const issues: string[] = [];
-  if (u.length < c.length && isSubsequence(u, c)) issues.push('遗漏字母');
-  if (u.length > c.length && isSubsequence(c, u)) issues.push('多写字母');
+  if (u.length < c.length && isSubsequence(u, c)) issues.push(`遗漏${unit}`);
+  if (u.length > c.length && isSubsequence(c, u)) issues.push(`多写${unit}`);
   if (u.length === c.length) {
     let mismatches = 0;
     for (let i = 0; i < c.length; i += 1) if (c[i] !== u[i]) mismatches += 1;
-    if (mismatches === 2) issues.push('字母顺序或替换有误');
-    else if (mismatches > 0) issues.push('字母替换有误');
+    if (mismatches === 2) issues.push(`${unit}顺序或替换有误`);
+    else if (mismatches > 0) issues.push(`${unit}替换有误`);
   }
-  if (issues.length === 0) issues.push('拼写与目标词不一致');
+  if (issues.length === 0) issues.push(language === 'ja' ? '书写与目标词不一致' : '拼写与目标词不一致');
   return issues;
 }
 

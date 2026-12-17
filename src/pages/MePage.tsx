@@ -4,6 +4,7 @@ import {
   APP_VERSION,
   SETTING_LIMITS,
 } from '../lib/constants';
+import type { BankDefinition } from '../lib/banks';
 import {
   ROLE_LABEL,
   type ThemeChoice,
@@ -17,6 +18,7 @@ export interface MePageProps {
   snapshot: StoreSnapshot;
   store: ProfileStore;
   meta: WordMeta;
+  bank: BankDefinition;
   theme: ThemeChoice;
   onThemeChange: (theme: ThemeChoice) => void;
   onDisconnect: () => void;
@@ -33,6 +35,7 @@ export function MePage({
   snapshot,
   store,
   meta,
+  bank,
   theme,
   onThemeChange,
   onDisconnect,
@@ -93,6 +96,7 @@ export function MePage({
       app: APP_NAME,
       version: APP_VERSION,
       role: snapshot.role,
+      bank: bank.id,
       owner: snapshot.owner,
       repo: snapshot.repo,
       events: store.getAllEvents(),
@@ -101,7 +105,7 @@ export function MePage({
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `cizhou-${snapshot.role}-${localDateKey()}.json`;
+    anchor.download = `cizhou-${snapshot.role}-${bank.id}-${localDateKey()}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
     setExported(true);
@@ -117,8 +121,14 @@ export function MePage({
   const lastError = snapshot.sync.lastError;
   const roleDesc =
     snapshot.role === 'admin'
-      ? '你可以学习自己的词库，也可以查看弟弟的学习记录并调整计划。'
+      ? '你可以在 CET-4 英语与日语 N5–N4 之间切换自己的学习词库，也可以查看弟弟的学习记录并调整计划。'
       : '你的学习记录保存在私有仓库中；哥哥（管理员）可以查看，用来帮你调整计划。';
+  const bankNote =
+    bank.id === 'gaokao'
+      ? '原表并非官方发布的北京高考词汇表，请以学校老师提供的范围为准。'
+      : bank.id === 'cet4'
+        ? '词表据 2016 年 CET-4 考试大纲整理；核对记录与数据来源见项目文档。'
+        : 'N5–N4 分级采用 OpenJLPT/Waller 的近似分级；核对记录与数据来源见项目文档。';
 
   return (
     <main className="page me-page">
@@ -310,12 +320,11 @@ export function MePage({
 
       <footer className="me-footer muted small">
         <p>
-          词库：《{meta.title}》，实际整理 {meta.count.toLocaleString('zh-CN')} 条（
-          {meta.counts.words} 个单词，{meta.counts.phrases} 个短语）。原表并非官方发布的北京高考词汇表，
-          请以学校老师提供的范围为准。
+          当前词库：《{meta.title}》，实际整理 {meta.count.toLocaleString('zh-CN')} 条（
+          {meta.counts.words} 个单词，{meta.counts.phrases} 个短语）。{bankNote}
         </p>
         <p>
-          本应用不包含音频、游戏化奖励或社交功能。学习顺序为固定乱序；计划、作答、掌握度和错词状态都可由事件日志重新计算。
+          本应用不包含音频、游戏化奖励或社交功能。各词库的学习顺序由固定 order 决定；计划、作答、掌握度和错词状态都可由事件日志重新计算。
         </p>
         <p>
           {APP_NAME} v{APP_VERSION} · 数据来源与审核记录见项目文档。

@@ -68,6 +68,9 @@ describe('拼写判定', () => {
     expect(spellingIssues('color', 'colour')).toContain('多写字母');
     expect(spellingIssues('color', 'colro').length).toBeGreaterThan(0);
     expect(spellingIssues('color', 'color')).toEqual([]);
+    expect(spellingIssues('たべる', 'たべ', 'ja')).toContain('遗漏字符');
+    expect(spellingIssues('たべる', 'たべるる', 'ja')).toContain('多写字符');
+    expect(spellingIssues('たべる', 'たべる', 'ja')).toEqual([]);
   });
 });
 

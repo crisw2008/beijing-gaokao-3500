@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { GRADE_LABEL, LEVEL_LABEL, QUESTION_TYPE_LABEL } from '../lib/constants';
+import type { BankLanguage } from '../lib/banks';
+import { GRADE_LABEL, LEVEL_LABEL, QUESTION_TYPE_LABEL, QUESTION_TYPE_LABEL_JA } from '../lib/constants';
 import { splitDefinition } from '../lib/data';
 import { formatDateTime } from '../lib/time';
 import type {
   AnswerEvent,
   MasteryLevel,
+  QuestionType,
   SyncStatus,
   Word,
   WordState,
@@ -324,17 +326,23 @@ function responseDisplay(event: AnswerEvent): string {
   return event.response || '—';
 }
 
+function localizedQuestionTypeLabel(type: QuestionType, language: BankLanguage): string {
+  return language === 'ja' ? QUESTION_TYPE_LABEL_JA[type] : QUESTION_TYPE_LABEL[type];
+}
+
 export function WordDetailDialog({
   word,
   state,
   answers,
   role = 'self',
+  language = 'en',
   onClose,
 }: {
   word: Word;
   state?: WordState;
   answers: AnswerEvent[];
   role?: 'self' | 'admin';
+  language?: BankLanguage;
   onClose: () => void;
 }): React.ReactElement {
   const [expanded, setExpanded] = useState(false);
@@ -369,7 +377,7 @@ export function WordDetailDialog({
             <div className="modal-kicker">
               {word.kind === 'word' ? '单词' : '短语'} · 序号 {word.order}
             </div>
-            <h2 className="modal-word">{word.word}</h2>
+            <h2 className="modal-word" lang={language === 'ja' ? 'ja' : 'en'}>{word.word}</h2>
             <div className="word-meta">
               <Phonetic value={word.phonetic} />
               {state ? <LevelBadge level={state.level} /> : null}
@@ -440,7 +448,7 @@ export function WordDetailDialog({
                   <dd>{state.independentCorrectCount} 次</dd>
                 </div>
                 <div>
-                  <dt>拼写正确日期</dt>
+                  <dt>{language === 'ja' ? '书写正确日期' : '拼写正确日期'}</dt>
                   <dd>{state.spellingCorrectDates.length} 天</dd>
                 </div>
               </dl>
@@ -464,7 +472,7 @@ export function WordDetailDialog({
                           {event.correct ? '正确' : '错误'}
                         </span>
                         <span className="muted small">
-                          {answerLabel(event)} · {QUESTION_TYPE_LABEL[event.questionType]} ·{' '}
+                          {answerLabel(event)} · {localizedQuestionTypeLabel(event.questionType, language)} ·{' '}
                           {formatDateTime(event.at)}
                         </span>
                       </div>

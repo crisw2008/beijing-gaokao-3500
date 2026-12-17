@@ -1,3 +1,4 @@
+import type { BankId } from './banks';
 import { STORAGE_KEYS, sanitizeSettings } from './constants';
 import { normalizeEvents } from './derive';
 import { deriveProfile, applySettings } from './derive';
@@ -48,6 +49,11 @@ export interface ProfileStoreOptions {
   canWrite: boolean;
   /** 打开后自动生成当日计划（仅供自己的学习存档使用） */
   autoPlan: boolean;
+  /**
+   * 仅管理员自己的学习存档使用。设置后，localStorage、IndexedDB 作用域、
+   * writerId 与日志路径都按词库隔离；学习者和管理员查看存档的 store 不设置。
+   */
+  bankId?: BankId;
   branch?: string;
 }
 
@@ -140,6 +146,36 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Local-cache/session scope; bank-scoped stores never share a scope with the old gaokao store. */
+export function buildProfileScope(
+  actorRole: Role,
+  repoRole: Role,
+  owner: string,
+  repo: string,
+  bankId?: BankId | null,
+): string {
+  return `${actorRole}:${repoRole}:${owner}:${repo}${bankId ? `:${bankId}` : ''}`;
+}
+
+export function buildBankWriterId(
+  actorRole: Role,
+  deviceId: string,
+  bankId?: BankId | null,
+): string {
+  return bankId ? `${actorRole}-${bankId}-${deviceId}` : `${actorRole}-${deviceId}`;
+}
+
+export function bankLogPathPrefix(actorRole: Role, bankId?: BankId | null): string | null {
+  return bankId ? `logs/${actorRole}-${bankId}-` : null;
+}
+
+export function filterBankLogFiles<T extends { path: string }>(
+  files: T[],
+  prefix: string | null,
+): T[] {
+  return prefix ? files.filter((file) => file.path.startsWith(prefix)) : files;
+}
+
 export class ProfileStore {
   private readonly options: ProfileStoreOptions;
   private readonly client: GitHubClient;
@@ -152,6 +188,8 @@ export class ProfileStore {
   private readonly scope: string;
   private readonly sessionKey: string;
   private readonly deviceId: string;
+  private readonly bankId: BankId | null;
+  private readonly logPathPrefix: string | null;
   readonly writerId: string;
   private readonly canLearn: boolean;
   private readonly canWrite: boolean;
@@ -214,11 +252,19 @@ export class ProfileStore {
       token: options.token,
       apiBase: options.apiBase,
     });
-    this.scope = `${options.actorRole}:${options.repoRole}:${options.owner}:${this.repo}`;
+    this.bankId = options.bankId ?? null;
+    this.scope = buildProfileScope(
+      options.actorRole,
+      options.repoRole,
+      options.owner,
+      this.repo,
+      this.bankId,
+    );
     this.db = new LocalCache(`cizhou-cache-v1-${this.scope}`);
     this.sessionKey = `cizhou:session:v1:${this.scope}`;
     this.deviceId = this.resolveDeviceId();
-    this.writerId = `${options.actorRole}-${this.deviceId}`;
+    this.writerId = buildBankWriterId(options.actorRole, this.deviceId, this.bankId);
+    this.logPathPrefix = bankLogPathPrefix(options.actorRole, this.bankId);
     this.currentSettings = applySettings([]);
     this.snapshot = this.buildSnapshot();
   }
@@ -469,7 +515,8 @@ export class ProfileStore {
 
   private async pullRemote(): Promise<void> {
     if (!this.branch) throw new GitHubError('尚未获取仓库分支信息。', 0, 'unknown');
-    const remoteFiles = await this.client.listLogFiles(this.branch);
+    const allRemoteFiles = await this.client.listLogFiles(this.branch);
+    const remoteFiles = filterBankLogFiles(allRemoteFiles, this.logPathPrefix);
     const remotePaths = new Set(remoteFiles.map((f) => f.path));
     const changed: LogRecord[] = [];
     for (const remote of remoteFiles) {

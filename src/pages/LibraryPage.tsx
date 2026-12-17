@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import type { BankLanguage } from '../lib/banks';
 import type { StoreSnapshot } from '../lib/profileStore';
 import type { Word, WordMeta, WordState } from '../lib/types';
 import { EmptyState, Icon, LevelBadge, Phonetic, WordDetailDialog } from '../ui/shared';
@@ -25,9 +26,11 @@ function matchWord(word: Word, query: string): boolean {
 export function LibraryPage({
   snapshot,
   meta,
+  language,
 }: {
   snapshot: StoreSnapshot;
   meta: WordMeta;
+  language: BankLanguage;
 }): React.ReactElement {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -38,8 +41,13 @@ export function LibraryPage({
   const states = derived?.wordStates;
 
   const allWords = useMemo(
-    () => snapshot.wordById.values ? [...snapshot.wordById.values()].sort((a, b) => a.word.localeCompare(b.word, 'en')) : [],
-    [snapshot.wordById],
+    () =>
+      snapshot.wordById.values
+        ? [...snapshot.wordById.values()].sort((a, b) =>
+            a.word.localeCompare(b.word, language === 'ja' ? 'ja' : 'en'),
+          )
+        : [],
+    [snapshot.wordById, language],
   );
 
   const wrongCount = useMemo(() => {
@@ -87,7 +95,7 @@ export function LibraryPage({
               setLimit(PAGE_SIZE);
             }}
             type="search"
-            placeholder="搜索单词、短语或释义"
+            placeholder="搜索词条、读音或释义"
             aria-label="搜索词库"
           />
           {query ? (
@@ -167,7 +175,9 @@ export function LibraryPage({
                 >
                   <span className="word-row-main">
                     <span className="word-row-title">
-                      <span className="word-row-word">{word.word}</span>
+                      <span className="word-row-word" lang={language === 'ja' ? 'ja' : 'en'}>
+                        {word.word}
+                      </span>
                       {state ? <LevelBadge level={state.level} /> : null}
                       {state?.activeWrong ? <span className="tag warning">错词</span> : null}
                     </span>
@@ -210,6 +220,7 @@ export function LibraryPage({
           state={selectedState}
           answers={selectedAnswers}
           role="self"
+          language={language}
           onClose={() => setSelectedId(null)}
         />
       ) : null}

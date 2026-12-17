@@ -1,9 +1,9 @@
 {
   "name": "beijing-gaokao-3500",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "北京高考英语 3500 词 · 私人纯文字背词网站（GitHub 存档版）",
+  "description": "高考英语 3500、CET-4 与日语 N5–N4 · 私人纯文字背词网站（GitHub 存档版）",
   "packageManager": "pnpm@11.28.5",
   "engines": {
     "node": ">=24"

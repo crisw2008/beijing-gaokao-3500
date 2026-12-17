@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { BankLanguage } from '../lib/banks';
 import { GRADE_LABEL, LEVEL_LABEL } from '../lib/constants';
 import type { ProfileStore, SubmitAnswerResult } from '../lib/profileStore';
 import { buildQuestion, spellingIssues } from '../lib/study';
@@ -17,6 +18,7 @@ export interface LearnPageProps {
   store: ProfileStore;
   snapshot: ReturnType<ProfileStore['getSnapshot']>;
   words: Word[];
+  language: BankLanguage;
   onExit: () => void;
 }
 
@@ -49,10 +51,11 @@ function questionContext(item: LearnItem): string {
   return '练习';
 }
 
-function firstLetterHint(word: Word): string {
+function firstLetterHint(word: Word, language: BankLanguage): string {
   const answer = word.answer || word.word;
   const first = answer.trim()[0] || '';
-  return `首字母「${first}」 · ${answer.length} 个字符`;
+  const label = language === 'ja' ? '首字' : '首字母';
+  return `${label}「${first}」 · ${answer.length} 个字符`;
 }
 
 function feedbackTone(result: SubmitAnswerResult): 'ok' | 'warn' | 'bad' {
@@ -69,13 +72,17 @@ function feedbackTitle(result: SubmitAnswerResult): string {
   return '回答正确';
 }
 
-export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): React.ReactElement {
+export function LearnPage({ store, snapshot, words, language, onExit }: LearnPageProps): React.ReactElement {
   const initialItem = store.getCurrentItem();
   const initialWord = initialItem ? snapshot.wordById.get(initialItem.wordId) : undefined;
   const initialQuestion =
     initialItem && initialItem.mode === 'question' && initialWord
       ? buildQuestion(initialWord, initialItem, words)
       : null;
+
+  const isJapanese = language === 'ja';
+  const spellingLabel = isJapanese ? '独立书写' : '独立拼写';
+  const spellingAction = isJapanese ? '书写' : '拼写';
 
   const [item, setItem] = useState<LearnItem | null>(initialItem);
   const [stage, setStage] = useState<Stage>(() => stageForItem(initialItem));
@@ -455,7 +462,7 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
               </span>
             </div>
             <div className="card metric-card">
-              <span className="metric-label">独立拼写正确率</span>
+              <span className="metric-label">{spellingLabel}正确率</span>
               <span className="metric-value">{spellingAccuracy}</span>
               <span className="metric-sub">
                 {summary?.spellingCorrect ?? 0} / {summary?.spellingAttempts ?? 0} 次
@@ -576,7 +583,11 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
                       ? `新词预览 · 第 ${previewIndex} / ${previewTotal} 个`
                       : '新词预览'}
                   </p>
-                  <h1 id="preview-card-title" className="word-display">
+                  <h1
+                    id="preview-card-title"
+                    className="word-display"
+                    lang={isJapanese ? 'ja' : 'en'}
+                  >
                     {word.word}
                   </h1>
                 </div>
@@ -624,7 +635,7 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
               <div className="card-heading">
                 <div>
                   <p className="eyebrow">新词</p>
-                  <h1 id="word-card-title" className="word-display">
+                  <h1 id="word-card-title" className="word-display" lang={isJapanese ? 'ja' : 'en'}>
                     {word.word}
                   </h1>
                 </div>
@@ -664,12 +675,12 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
             {question.type === 'en-zh-choice' ? (
               <>
                 <p className="eyebrow">选择正确释义</p>
-                <h1 className="prompt-word">{question.prompt}</h1>
+                <h1 className="prompt-word" lang={isJapanese ? 'ja' : 'en'}>{question.prompt}</h1>
               </>
             ) : null}
             {question.type === 'zh-en-choice' ? (
               <>
-                <p className="eyebrow">选择对应英文</p>
+                <p className="eyebrow">选择对应{isJapanese ? '日文' : '英文'}</p>
                 <div className="prompt-definition">
                   <Definition value={question.prompt} />
                 </div>
@@ -678,13 +689,13 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
             {question.type === 'recall' ? (
               <>
                 <p className="eyebrow">主动回忆</p>
-                <h1 className="prompt-word">{question.prompt}</h1>
+                <h1 className="prompt-word" lang={isJapanese ? 'ja' : 'en'}>{question.prompt}</h1>
                 <p className="muted prompt-hint">先不要看答案，在脑中回忆它的词性和中文释义。</p>
               </>
             ) : null}
             {question.type === 'spelling' ? (
               <>
-                <p className="eyebrow">独立拼写</p>
+                <p className="eyebrow">{spellingLabel}</p>
                 <div className="prompt-definition">
                   <Definition value={question.prompt} />
                 </div>
@@ -708,7 +719,14 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
                     <span className="choice-key" aria-hidden="true">
                       {index + 1}
                     </span>
-                    <span className="choice-text">{choice}</span>
+                    <span
+                      className="choice-text"
+                      lang={
+                        question.type === 'zh-en-choice' ? (isJapanese ? 'ja' : 'en') : undefined
+                      }
+                    >
+                      {choice}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -748,7 +766,7 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
             {question.type === 'spelling' ? (
               <form className="spelling-form" onSubmit={handleSpellingSubmit}>
                 <label htmlFor="spelling-input" className="sr-only">
-                  输入英文
+                  输入{isJapanese ? '日文' : '英文'}
                 </label>
                 <input
                   id="spelling-input"
@@ -763,14 +781,17 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
                   autoCorrect="off"
                   spellCheck={false}
                   enterKeyHint="done"
-                  placeholder="写出完整单词"
+                  lang={isJapanese ? 'ja' : 'en'}
+                  placeholder={isJapanese ? '写出完整词形' : '写出完整单词'}
                   disabled={submitting}
                 />
                 <div className="spelling-hint-row">
                   {showHint ? (
-                    <span className="hint-text">提示：{firstLetterHint(word)}</span>
+                    <span className="hint-text">提示：{firstLetterHint(word, language)}</span>
                   ) : (
-                    <span className="muted small">想不起来时可以看首字母提示，但会计入提示记录。</span>
+                    <span className="muted small">
+                      想不起来时可以看{isJapanese ? '首字' : '首字母'}提示，但会计入提示记录。
+                    </span>
                   )}
                   <button
                     type="button"
@@ -789,7 +810,7 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
                   className="btn btn-primary btn-lg"
                   disabled={submitting || !textAnswer.trim()}
                 >
-                  {submitting ? <Spinner label="正在提交…" /> : '提交拼写'}
+                  {submitting ? <Spinner label="正在提交…" /> : `提交${spellingAction}`}
                 </button>
               </form>
             ) : null}
@@ -835,16 +856,18 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
             {question?.type === 'spelling' ? (
               <section className="card spelling-compare-card">
                 <div className="spelling-compare row">
-                  <span>正确拼写</span>
-                  <strong>{word.answer}</strong>
+                  <span>正确{spellingAction}</span>
+                  <strong lang={isJapanese ? 'ja' : 'en'}>{word.answer}</strong>
                 </div>
                 <div className="spelling-compare row">
-                  <span>你的拼写</span>
-                  <strong className={feedback.correct ? '' : 'wrong'}>{submittedResponse || '—'}</strong>
+                  <span>你的{spellingAction}</span>
+                  <strong className={feedback.correct ? '' : 'wrong'} lang={isJapanese ? 'ja' : 'en'}>
+                    {submittedResponse || '—'}
+                  </strong>
                 </div>
                 {!feedback.correct ? (
                   <p className="muted small">
-                    检查：{spellingIssues(word.answer, submittedResponse).join('、')}
+                    检查：{spellingIssues(word.answer, submittedResponse, language).join('、')}
                   </p>
                 ) : null}
               </section>
@@ -856,7 +879,7 @@ export function LearnPage({ store, snapshot, words, onExit }: LearnPageProps): R
               <div className="reveal-head">
                 <div>
                   <p className="eyebrow">词条回顾</p>
-                  <h2 className="reveal-word">{word.word}</h2>
+                  <h2 className="reveal-word" lang={isJapanese ? 'ja' : 'en'}>{word.word}</h2>
                   <Phonetic value={word.phonetic} />
                 </div>
                 <span className="tag subtle">{LEVEL_LABEL[derived?.wordStates.get(word.id)?.level ?? 0]}</span>
