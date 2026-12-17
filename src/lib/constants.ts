@@ -1,7 +1,7 @@
 import type { Grade, LearningSettings, MasteryLevel, QuestionType, SchedulerSnapshot } from './types';
 
 export const APP_NAME = '词轴';
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.7.1';
 
 export const DEFAULT_OWNER = 'crisw2008';
 export const DEFAULT_ADMIN_REPO = 'beijing-gaokao-3500-save-admin';

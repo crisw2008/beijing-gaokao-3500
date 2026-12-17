@@ -371,7 +371,7 @@ export function AdminTestsPanel({
         </div>
         <button
           type="button"
-          className="btn btn-secondary btn-small"
+          className="btn btn-secondary btn-small admin-tests-toggle"
           onClick={() => {
             setBuilderOpen((open) => !open);
             setMessage(null);

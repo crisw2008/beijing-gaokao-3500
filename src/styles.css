@@ -2674,6 +2674,20 @@ input[lang="ja"],
   border-top: 1px dashed var(--line);
 }
 
+.admin-words-heading {
+  margin-bottom: 0;
+}
+
+.admin-tests-toggle,
+.admin-words-toggle {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.admin-words-panel {
+  margin-top: 2px;
+}
+
 .admin-words-card .empty-state {
   margin-top: 4px;
 }
@@ -3549,7 +3563,8 @@ input[lang="ja"],
 }
 
 @media (max-width: 680px) {
-  .admin-tests-card .card-heading {
+  .admin-tests-card .card-heading,
+  .admin-words-heading {
     flex-wrap: wrap;
     align-items: flex-start;
   }

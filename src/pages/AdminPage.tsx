@@ -48,6 +48,7 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
   const today = derived?.today ?? localDateKey();
   const [selectedDate, setSelectedDate] = useState(today);
   const [selectedWordId, setSelectedWordId] = useState<string | null>(null);
+  const [wordsExpanded, setWordsExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [dailyNewTarget, setDailyNewTarget] = useState(snapshot.settings.dailyNewTarget);
@@ -326,60 +327,77 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
       <AdminTestsPanel snapshot={snapshot} store={store} />
 
       <section className="card admin-words-card">
-        <div className="card-heading">
+        <div className="card-heading admin-words-heading">
           <div>
             <h2>当日作答过的词</h2>
-            <p className="muted small">按最后作答时间排序；点击可查看该词的全部时间线。</p>
+            <p className="muted small">按最后作答时间排序；展开后点击词条可查看该词的全部时间线。</p>
           </div>
-          <span className="muted small">{groups.length} 个词</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-small admin-words-toggle"
+            aria-expanded={wordsExpanded}
+            aria-controls="admin-words-panel"
+            aria-label={`${wordsExpanded ? '收起' : '展开'}当日作答过的词（${groups.length} 个词）`}
+            onClick={() => setWordsExpanded((expanded) => !expanded)}
+          >
+            <span>{groups.length} 个词</span>
+            <span>{wordsExpanded ? '收起' : '展开'}</span>
+            <Icon name={wordsExpanded ? 'chevron-down' : 'chevron-right'} size={16} />
+          </button>
         </div>
-        {groups.length === 0 ? (
-          <EmptyState title="当日没有作答记录">
-            <p className="muted">选择其他日期，或在学习者完成学习后点击刷新存档。</p>
-          </EmptyState>
-        ) : (
-          <ul className="admin-word-list">
-            {groups.map((group) => {
-              const word = snapshot.wordById.get(group.wordId);
-              if (!word) return null;
-              const state = derived.wordStates.get(word.id);
-              return (
-                <li key={group.wordId}>
-                  <button
-                    type="button"
-                    className="admin-word-row"
-                    onClick={() => setSelectedWordId(word.id)}
-                  >
-                    <span className="admin-word-main">
-                      <span className="word-row-title">
-                        <span className="word-row-word">{word.word}</span>
-                        {state ? <LevelBadge level={state.level} /> : null}
-                        {state?.activeWrong ? (
-                          <span className="tag warning" title="历史上答错后尚未恢复，不代表今天答错">
-                            错词本
+        {wordsExpanded ? (
+          <div id="admin-words-panel" className="admin-words-panel">
+            {groups.length === 0 ? (
+              <EmptyState title="当日没有作答记录">
+                <p className="muted">选择其他日期，或在学习者完成学习后点击刷新存档。</p>
+              </EmptyState>
+            ) : (
+              <ul className="admin-word-list">
+                {groups.map((group) => {
+                  const word = snapshot.wordById.get(group.wordId);
+                  if (!word) return null;
+                  const state = derived.wordStates.get(word.id);
+                  return (
+                    <li key={group.wordId}>
+                      <button
+                        type="button"
+                        className="admin-word-row"
+                        onClick={() => setSelectedWordId(word.id)}
+                      >
+                        <span className="admin-word-main">
+                          <span className="word-row-title">
+                            <span className="word-row-word">{word.word}</span>
+                            {state ? <LevelBadge level={state.level} /> : null}
+                            {state?.activeWrong ? (
+                              <span className="tag warning" title="历史上答错后尚未恢复，不代表今天答错">
+                                错词本
+                              </span>
+                            ) : null}
                           </span>
-                        ) : null}
-                      </span>
-                      <span className="word-row-meta">
-                        <span>正式 {group.effectiveCount}</span>
-                        {group.practiceCount > 0 ? <span>练习 {group.practiceCount}</span> : null}
-                        {group.retryCount > 0 ? <span>重测 {group.retryCount}</span> : null}
-                        {group.wrongCount > 0 ? <span className="danger-text">错误 {group.wrongCount}</span> : null}
-                        <span>{questionTypeShort(group.last.questionType)}</span>
-                      </span>
-                      <span className="word-row-definition">
-                        {word.definition.replace(/\n/g, ' · ')}
-                      </span>
-                    </span>
-                    <span className="word-row-side" aria-hidden="true">
-                      <Icon name="chevron-right" size={18} />
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                          <span className="word-row-meta">
+                            <span>正式 {group.effectiveCount}</span>
+                            {group.practiceCount > 0 ? <span>练习 {group.practiceCount}</span> : null}
+                            {group.retryCount > 0 ? <span>重测 {group.retryCount}</span> : null}
+                            {group.wrongCount > 0 ? (
+                              <span className="danger-text">错误 {group.wrongCount}</span>
+                            ) : null}
+                            <span>{questionTypeShort(group.last.questionType)}</span>
+                          </span>
+                          <span className="word-row-definition">
+                            {word.definition.replace(/\n/g, ' · ')}
+                          </span>
+                        </span>
+                        <span className="word-row-side" aria-hidden="true">
+                          <Icon name="chevron-right" size={18} />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        ) : null}
       </section>
 
       <section className="card admin-search-card">
