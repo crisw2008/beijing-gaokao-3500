@@ -2,7 +2,7 @@ import type { BankId } from './banks';
 import { STORAGE_KEYS, sanitizeSettings } from './constants';
 import { normalizeEvents } from './derive';
 import { deriveProfile, applySettings } from './derive';
-import { TEST_LIMITS, TEST_QUESTION_TYPES } from './exams';
+import { TEST_LIMITS, TEST_QUESTION_TYPES, resolveTestSource } from './exams';
 import { GitHubClient, GitHubError } from './github';
 import { uuid } from './hash';
 import { LocalCache, type LogRecord } from './localdb';
@@ -35,6 +35,7 @@ import type {
   TestAnswerRecord,
   TestAssignedEvent,
   TestAssignmentPayload,
+  TestSourceInput,
   TestSubmittedEvent,
   Word,
 } from './types';
@@ -966,14 +967,15 @@ export class ProfileStore {
 
   /**
    * 管理员向学习者发布一场考试。事件写入学习者仓库，学习者同步后即可看到。
-   * 只接受自定义选词和客观题型；“是否允许重考”随试卷保存。
+   * 手动、按日期、已学随机、答错随机四种范围都在这里解析成确定词表；
+   * 随机结果随试卷保存，之后不会因学习者新学词而变化。
    */
   async assignTest(input: {
     title: string;
-    wordIds: string[];
     questionTypes: string[];
     allowRetake: boolean;
     note?: string;
+    source: TestSourceInput;
   }): Promise<TestAssignmentPayload> {
     if (this.actorRole !== 'admin' || this.repoRole !== 'learner') {
       throw new Error('只有管理员可以向学习者发布考试。');
@@ -986,26 +988,11 @@ export class ProfileStore {
       throw new Error(`考试名称不能超过 ${TEST_LIMITS.titleMaxLength} 个字。`);
     }
 
-    const wordIds = [...new Set(input.wordIds.filter((id) => typeof id === 'string'))];
-    if (wordIds.length === 0) throw new Error('至少选择一个词条。');
-    if (wordIds.length > TEST_LIMITS.wordCountMax) {
-      throw new Error(`一场考试最多选择 ${TEST_LIMITS.wordCountMax} 个词条。`);
-    }
-    const missing = wordIds.find((id) => !this.wordById.has(id));
-    if (missing) throw new Error('选中的词条不在当前词库中，请刷新后重试。');
-
     const questionTypes = TEST_QUESTION_TYPES.filter((type) =>
       input.questionTypes.includes(type),
     );
     if (questionTypes.length === 0) {
       throw new Error('请至少选择一种考试题型。');
-    }
-    if (
-      questionTypes.length === 1 &&
-      questionTypes[0] === 'spelling' &&
-      wordIds.some((id) => !this.wordById.get(id)?.spellable)
-    ) {
-      throw new Error('所选词条包含不可拼写的短语；请增加其它题型或移除这些短语。');
     }
 
     const note = input.note?.trim();
@@ -1014,6 +1001,21 @@ export class ProfileStore {
     }
 
     const base = this.baseFields();
+    const { wordIds, selection } = resolveTestSource(
+      input.source,
+      this.currentEvents,
+      new Set(this.wordById.keys()),
+      base.id,
+      localDateKey(),
+    );
+    if (
+      questionTypes.length === 1 &&
+      questionTypes[0] === 'spelling' &&
+      wordIds.some((id) => !this.wordById.get(id)?.spellable)
+    ) {
+      throw new Error('所选词条包含不可拼写的短语；请增加其它题型或移除这些短语。');
+    }
+
     const assignment: TestAssignmentPayload = {
       id: uuid(),
       title,
@@ -1023,6 +1025,7 @@ export class ProfileStore {
       createdAt: base.at,
       allowRetake: Boolean(input.allowRetake),
       createdBy: this.actorRole,
+      selection,
       ...(note ? { note } : {}),
     };
     const event: TestAssignedEvent = {

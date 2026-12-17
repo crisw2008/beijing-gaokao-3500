@@ -193,6 +193,35 @@ export interface FocusLostEvent extends EventBase {
   type: 'focus.lost';
 }
 
+export type TestSourceKind = 'manual' | 'dates' | 'learned-random' | 'wrong-random';
+
+export type TestSelectionSample = 'all' | 'random';
+
+/** 发布考试时实际采用的范围；wordIds 中保存已确定的抽题结果。 */
+export interface TestSelection {
+  kind: TestSourceKind;
+  /** 按日期出题时使用的北京时间日期范围（含起止日期） */
+  fromDate?: string;
+  toDate?: string;
+  sample?: TestSelectionSample;
+  requestedCount?: number;
+  /** 符合条件的词池大小 */
+  poolSize: number;
+  selectedCount: number;
+}
+
+export type TestSourceInput =
+  | { kind: 'manual'; wordIds: string[] }
+  | {
+      kind: 'dates';
+      fromDate: string;
+      toDate: string;
+      sample: TestSelectionSample;
+      count?: number;
+    }
+  | { kind: 'learned-random'; count: number }
+  | { kind: 'wrong-random'; count: number };
+
 export interface TestAssignmentPayload {
   id: string;
   title: string;
@@ -205,6 +234,8 @@ export interface TestAssignmentPayload {
   allowRetake: boolean;
   createdBy: Role;
   note?: string;
+  /** 新版本记录出题范围；旧考试没有该字段时按手动选题处理。 */
+  selection?: TestSelection;
 }
 
 export interface TestAssignedEvent extends EventBase {

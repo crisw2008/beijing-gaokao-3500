@@ -2,14 +2,25 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   TEST_LIMITS,
   TEST_QUESTION_TYPE_OPTIONS,
+  allLearnedWordIds,
   bestTestSubmission,
+  everWrongWordIds,
   latestTestSubmission,
-  testScorePercent,
+  learnedWordIdsOnDates,
   testQuestionTypeLabel,
+  testScorePercent,
+  testSelectionSummary,
 } from '../lib/exams';
 import type { ProfileStore, StoreSnapshot } from '../lib/profileStore';
 import { addDays, formatDateTime, localDateKey } from '../lib/time';
-import type { QuestionType, TestProgress, Word } from '../lib/types';
+import type {
+  QuestionType,
+  TestProgress,
+  TestSelectionSample,
+  TestSourceInput,
+  TestSourceKind,
+  Word,
+} from '../lib/types';
 import { EmptyState, Icon, Spinner } from '../ui/shared';
 import { TestResultDetails } from '../ui/TestResult';
 
@@ -17,6 +28,23 @@ export interface AdminTestsPanelProps {
   snapshot: StoreSnapshot;
   store: ProfileStore;
 }
+
+const TEST_SOURCE_OPTIONS: Array<{ id: TestSourceKind; label: string }> = [
+  { id: 'manual', label: '手动选题' },
+  { id: 'dates', label: '按日期出题' },
+  { id: 'learned-random', label: '已学词随机' },
+  { id: 'wrong-random', label: '答错词随机' },
+];
+
+const TEST_SOURCE_NOTES: Record<TestSourceKind, string> = {
+  manual: '自己搜索并挑选词条，也可以批量加入近 7 天学过的词或当前错词本。',
+  dates:
+    '按北京时间选择起止日期（含起止日期）。统计期间有学习作答记录的词，包含新学、复习、加练和组内巩固；可全部出题或随机抽取指定数量。',
+  'learned-random':
+    '从所有有过学习作答记录的词里随机抽取指定数量；只看学习记录，考试本身不会把词加入“已学词”。',
+  'wrong-random':
+    '只要历史上任意一次答错，就进入词池；包含已恢复的旧错词，也包含历史考试中的错误，不要求现在仍在错词本里。',
+};
 
 function TestAttemptDialog({
   test,
@@ -116,6 +144,11 @@ export function AdminTestsPanel({
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [sourceKind, setSourceKind] = useState<TestSourceKind>('manual');
+  const [dateFrom, setDateFrom] = useState(() => addDays(today, -6));
+  const [dateTo, setDateTo] = useState(today);
+  const [dateSample, setDateSample] = useState<TestSelectionSample>('all');
+  const [sampleCount, setSampleCount] = useState(10);
   const [questionTypes, setQuestionTypes] = useState<QuestionType[]>(() =>
     TEST_QUESTION_TYPE_OPTIONS.map((option) => option.id),
   );
@@ -127,24 +160,50 @@ export function AdminTestsPanel({
   const [viewingTestId, setViewingTestId] = useState<string | null>(null);
 
   const recentIds = useMemo(() => {
-    const cutoff = addDays(today, -6);
-    const lastSeen = new Map<string, string>();
-    for (const event of snapshot.events) {
-      if (
-        event.type !== 'answer.recorded' ||
-        !event.effective ||
-        event.date < cutoff ||
-        event.date > today
-      ) {
-        continue;
-      }
-      const previous = lastSeen.get(event.wordId);
-      if (!previous || event.at > previous) lastSeen.set(event.wordId, event.at);
-    }
-    return [...lastSeen.entries()]
-      .sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]))
-      .map(([wordId]) => wordId);
-  }, [snapshot.events, today]);
+    return learnedWordIdsOnDates(snapshot.events, addDays(today, -6), today).filter((id) =>
+      snapshot.wordById.has(id),
+    );
+  }, [snapshot.events, snapshot.wordById, today]);
+
+  const datePoolIds = useMemo(() => {
+    if (!dateFrom || !dateTo || dateFrom > dateTo) return [];
+    return learnedWordIdsOnDates(snapshot.events, dateFrom, dateTo).filter((id) =>
+      snapshot.wordById.has(id),
+    );
+  }, [dateFrom, dateTo, snapshot.events, snapshot.wordById]);
+
+  const learnedPoolIds = useMemo(
+    () => allLearnedWordIds(snapshot.events).filter((id) => snapshot.wordById.has(id)),
+    [snapshot.events, snapshot.wordById],
+  );
+
+  const wrongPoolIds = useMemo(
+    () => everWrongWordIds(snapshot.events).filter((id) => snapshot.wordById.has(id)),
+    [snapshot.events, snapshot.wordById],
+  );
+
+  // 词池变小时自动把“随机数量”收回到可用上限，避免默认 10 题超过只有 4 个词的错题池。
+  useEffect(() => {
+    const activePoolSize =
+      sourceKind === 'learned-random'
+        ? learnedPoolIds.length
+        : sourceKind === 'wrong-random'
+          ? wrongPoolIds.length
+          : sourceKind === 'dates' && dateSample === 'random'
+            ? datePoolIds.length
+            : 0;
+    if (activePoolSize <= 0) return;
+    setSampleCount((current) => {
+      const safe = Number.isFinite(current) && current >= 1 ? Math.floor(current) : 1;
+      return Math.min(safe, activePoolSize, TEST_LIMITS.wordCountMax);
+    });
+  }, [
+    datePoolIds.length,
+    dateSample,
+    learnedPoolIds.length,
+    sourceKind,
+    wrongPoolIds.length,
+  ]);
 
   const wrongIds = useMemo(() => {
     const ids: string[] = [];
@@ -217,6 +276,26 @@ export function AdminTestsPanel({
     setError(null);
   };
 
+  const countField = (poolSize: number, sourceName: string) => (
+    <label className="field test-count-field">
+      <span>随机抽取题目数量</span>
+      <input
+        className="input"
+        type="number"
+        min={1}
+        max={TEST_LIMITS.wordCountMax}
+        step={1}
+        value={sampleCount}
+        onChange={(event) => setSampleCount(Number(event.target.value))}
+        disabled={publishing}
+      />
+      <small className={`field-help ${sampleCount > poolSize ? 'danger-text' : ''}`}>
+        {sourceName}共 {poolSize} 个；当前最多可抽{' '}
+        {Math.min(poolSize, TEST_LIMITS.wordCountMax)} 个，单场最多 {TEST_LIMITS.wordCountMax} 题。
+      </small>
+    </label>
+  );
+
   const handlePublish = async (event: React.FormEvent) => {
     event.preventDefault();
     if (publishing) return;
@@ -226,25 +305,48 @@ export function AdminTestsPanel({
       setError('请填写考试名称。');
       return;
     }
-    if (selectedIds.length === 0) {
-      setError('请至少选择一个词条。');
-      return;
-    }
     if (questionTypes.length === 0) {
       setError('请至少选择一种考试题型。');
       return;
     }
+
+    let source: TestSourceInput;
+    if (sourceKind === 'manual') {
+      if (selectedIds.length === 0) {
+        setError('请至少选择一个词条。');
+        return;
+      }
+      source = { kind: 'manual', wordIds: selectedIds };
+    } else if (sourceKind === 'dates') {
+      source =
+        dateSample === 'all'
+          ? { kind: 'dates', fromDate: dateFrom, toDate: dateTo, sample: 'all' }
+          : {
+              kind: 'dates',
+              fromDate: dateFrom,
+              toDate: dateTo,
+              sample: 'random',
+              count: sampleCount,
+            };
+    } else if (sourceKind === 'learned-random') {
+      source = { kind: 'learned-random', count: sampleCount };
+    } else {
+      source = { kind: 'wrong-random', count: sampleCount };
+    }
+
     setPublishing(true);
     try {
       const assignment = await store.assignTest({
         title,
-        wordIds: selectedIds,
         questionTypes,
         allowRetake,
         note,
+        source,
       });
       resetBuilder();
-      setMessage(`考试“${assignment.title}”已发布。学习者同步存档后即可看得到。`);
+      setMessage(
+        `考试“${assignment.title}”已发布（${testSelectionSummary(assignment.selection)}）。学习者同步存档后即可看得到。`,
+      );
     } catch (publishError) {
       setError(
         publishError instanceof Error ? publishError.message : '发布失败，请稍后再试。',
@@ -264,7 +366,7 @@ export function AdminTestsPanel({
         <div>
           <h2>考试</h2>
           <p className="muted small">
-            给学习者发布考试并查看成绩。考试独立于日常学习：不改变 FSRS、错词本、掌握度或每日统计。
+            给学习者发布考试并查看成绩。支持手动选题、按日期出题、已学词随机和答错词随机。考试独立于日常学习：不改变 FSRS、错词本、掌握度或每日统计。
           </p>
         </div>
         <button
@@ -313,101 +415,228 @@ export function AdminTestsPanel({
 
           <div className="test-builder-block">
             <div className="test-builder-label">
-              <strong>选题</strong>
-              <span className="muted small">
-                {selectedIds.length} / {TEST_LIMITS.wordCountMax} 个词条
-              </span>
+              <strong>出题范围</strong>
+              <span className="muted small">单场最多 {TEST_LIMITS.wordCountMax} 题</span>
             </div>
-            <div className="button-row test-preset-row">
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={() => addWords(recentIds)}
-                disabled={recentIds.length === 0 || publishing}
-              >
-                加入近 7 天学过的词（{recentIds.length}）
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={() => addWords(wrongIds)}
-                disabled={wrongIds.length === 0 || publishing}
-              >
-                加入错词本（{wrongIds.length}）
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={() => setSelectedIds([])}
-                disabled={selectedIds.length === 0 || publishing}
-              >
-                清空已选
-              </button>
+            <div className="test-source-options" role="radiogroup" aria-label="出题范围">
+              {TEST_SOURCE_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={sourceKind === option.id}
+                  className={`test-source-option ${sourceKind === option.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setSourceKind(option.id);
+                    setError(null);
+                    setMessage(null);
+                  }}
+                  disabled={publishing}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
-            {selectedIds.length > 0 ? (
-              <div className="test-selected-list" aria-label="已选择的词条">
-                {selectedIds.map((id) => {
-                  const word = snapshot.wordById.get(id);
-                  if (!word) return null;
-                  return (
-                    <span className="test-word-chip" key={id}>
-                      <span>{word.word}</span>
-                      <button
-                        type="button"
-                        className="test-word-remove"
-                        aria-label={`移除 ${word.word}`}
-                        onClick={() => removeWord(id)}
-                        disabled={publishing}
-                      >
-                        <Icon name="close" size={12} />
-                      </button>
-                    </span>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="muted small">可用下面两个按钮批量加入，也可以在词库中搜索添加。</p>
-            )}
+            <p className="muted small test-source-note">{TEST_SOURCE_NOTES[sourceKind]}</p>
 
-            <div className="search-field test-search-field">
-              <Icon name="search" size={18} />
-              <input
-                className="search-input"
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索要加入考试的词条"
-                aria-label="搜索要加入考试的词条"
-                disabled={publishing}
-              />
-            </div>
-            {query.trim() ? (
-              searchResults.length === 0 ? (
-                <p className="muted small">没有找到匹配词条。</p>
-              ) : (
-                <div className="search-result-list test-search-results">
-                  {searchResults.map((word) => {
-                    const selected = selectedIds.includes(word.id);
-                    return (
-                      <button
-                        type="button"
-                        key={word.id}
-                        className="search-result-row test-search-row"
-                        onClick={() => addWords([word.id])}
-                        disabled={selected || selectedIds.length >= TEST_LIMITS.wordCountMax}
-                      >
-                        <span>
-                          <strong>{word.word}</strong>
-                          <small className="search-result-definition">
-                            {word.definition.replace(/\n/g, ' · ')}
-                          </small>
-                        </span>
-                        <span className="tag subtle">{selected ? '已添加' : '添加'}</span>
-                      </button>
-                    );
-                  })}
+            {sourceKind === 'manual' ? (
+              <>
+                <div className="test-builder-label test-sub-label">
+                  <strong>已选词条</strong>
+                  <span className="muted small">
+                    {selectedIds.length} / {TEST_LIMITS.wordCountMax} 个
+                  </span>
                 </div>
-              )
+                <div className="button-row test-preset-row">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => addWords(recentIds)}
+                    disabled={recentIds.length === 0 || publishing}
+                  >
+                    加入近 7 天学过的词（{recentIds.length}）
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => addWords(wrongIds)}
+                    disabled={wrongIds.length === 0 || publishing}
+                  >
+                    加入当前错词本（{wrongIds.length}）
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => setSelectedIds([])}
+                    disabled={selectedIds.length === 0 || publishing}
+                  >
+                    清空已选
+                  </button>
+                </div>
+                {selectedIds.length > 0 ? (
+                  <div className="test-selected-list" aria-label="已选择的词条">
+                    {selectedIds.map((id) => {
+                      const word = snapshot.wordById.get(id);
+                      if (!word) return null;
+                      return (
+                        <span className="test-word-chip" key={id}>
+                          <span>{word.word}</span>
+                          <button
+                            type="button"
+                            className="test-word-remove"
+                            aria-label={`移除 ${word.word}`}
+                            onClick={() => removeWord(id)}
+                            disabled={publishing}
+                          >
+                            <Icon name="close" size={12} />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="muted small">
+                    可用上面两个按钮批量加入，也可以在词库中搜索添加。
+                  </p>
+                )}
+
+                <div className="search-field test-search-field">
+                  <Icon name="search" size={18} />
+                  <input
+                    className="search-input"
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="搜索要加入考试的词条"
+                    aria-label="搜索要加入考试的词条"
+                    disabled={publishing}
+                  />
+                </div>
+                {query.trim() ? (
+                  searchResults.length === 0 ? (
+                    <p className="muted small">没有找到匹配词条。</p>
+                  ) : (
+                    <div className="search-result-list test-search-results">
+                      {searchResults.map((word) => {
+                        const selected = selectedIds.includes(word.id);
+                        return (
+                          <button
+                            type="button"
+                            key={word.id}
+                            className="search-result-row test-search-row"
+                            onClick={() => addWords([word.id])}
+                            disabled={selected || selectedIds.length >= TEST_LIMITS.wordCountMax}
+                          >
+                            <span>
+                              <strong>{word.word}</strong>
+                              <small className="search-result-definition">
+                                {word.definition.replace(/\n/g, ' · ')}
+                              </small>
+                            </span>
+                            <span className="tag subtle">{selected ? '已添加' : '添加'}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : null}
+              </>
+            ) : null}
+
+            {sourceKind === 'dates' ? (
+              <>
+                <div className="test-date-grid">
+                  <label className="field">
+                    <span>开始日期</span>
+                    <input
+                      className="input"
+                      type="date"
+                      value={dateFrom}
+                      max={today}
+                      onChange={(event) => setDateFrom(event.target.value)}
+                      disabled={publishing}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>结束日期</span>
+                    <input
+                      className="input"
+                      type="date"
+                      value={dateTo}
+                      max={today}
+                      onChange={(event) => setDateTo(event.target.value)}
+                      disabled={publishing}
+                    />
+                  </label>
+                </div>
+                <div
+                  className="test-sample-options"
+                  role="radiogroup"
+                  aria-label="按日期出题方式"
+                >
+                  <label className="test-radio-option">
+                    <input
+                      type="radio"
+                      name="test-date-sample"
+                      checked={dateSample === 'all'}
+                      onChange={() => setDateSample('all')}
+                      disabled={publishing}
+                    />
+                    <span>这几天学过的全部词汇</span>
+                  </label>
+                  <label className="test-radio-option">
+                    <input
+                      type="radio"
+                      name="test-date-sample"
+                      checked={dateSample === 'random'}
+                      onChange={() => setDateSample('random')}
+                      disabled={publishing}
+                    />
+                    <span>从这几天学过的词汇中随机抽取</span>
+                  </label>
+                </div>
+                <p className="test-pool-info">
+                  {!dateFrom || !dateTo
+                    ? '请选择完整的起止日期。'
+                    : dateFrom > dateTo
+                      ? '开始日期不能晚于结束日期。'
+                      : <>
+                          所选日期范围内共有 <strong>{datePoolIds.length}</strong>{' '}
+                          个他学过的词（含起止日期）。
+                          {dateSample === 'all' &&
+                          datePoolIds.length > TEST_LIMITS.wordCountMax
+                            ? ` 超过单场 ${TEST_LIMITS.wordCountMax} 题，请改用随机抽取。`
+                            : ''}
+                        </>}
+                </p>
+                {dateSample === 'random'
+                  ? countField(datePoolIds.length, '这段时间学过的词')
+                  : null}
+              </>
+            ) : null}
+
+            {sourceKind === 'learned-random' ? (
+              <>
+                <p className="test-pool-info">
+                  所有有过学习作答记录的词共有 <strong>{learnedPoolIds.length}</strong> 个。
+                </p>
+                {countField(learnedPoolIds.length, '已学词汇池')}
+              </>
+            ) : null}
+
+            {sourceKind === 'wrong-random' ? (
+              <>
+                <p className="test-pool-info">
+                  历史上任意一次答错过的词共有 <strong>{wrongPoolIds.length}</strong> 个。
+                </p>
+                {countField(wrongPoolIds.length, '答错词池')}
+              </>
+            ) : null}
+
+            {sourceKind !== 'manual' ? (
+              <p className="muted small test-source-note">
+                随机结果会在发布时确定并随考试保存；之后学习者新学或答错其他词，不会改变这张试卷。
+              </p>
             ) : null}
           </div>
 
@@ -473,7 +702,7 @@ export function AdminTestsPanel({
 
       {tests.length === 0 ? (
         <EmptyState title="还没有发布考试">
-          <p className="muted">点击右上角“发布考试”，从词库选题并设置题型。</p>
+          <p className="muted">点击右上角“发布考试”，选择出题范围和题型。</p>
         </EmptyState>
       ) : (
         <ul className="exam-admin-list">
@@ -496,6 +725,7 @@ export function AdminTestsPanel({
                   </div>
                   <p className="exam-admin-meta">
                     {test.assignment.wordIds.length} 题 ·{' '}
+                    {testSelectionSummary(test.assignment.selection)} ·{' '}
                     {test.assignment.questionTypes
                       .map((type) => testQuestionTypeLabel(type))
                       .join(' / ')}{' '}
