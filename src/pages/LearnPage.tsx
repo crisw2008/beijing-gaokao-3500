@@ -652,7 +652,7 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                 </div>
                 <span className="tag subtle">{word.kind === 'word' ? '单词' : '短语'}</span>
               </div>
-              <Phonetic value={word.phonetic} />
+              <Phonetic value={word.phonetic} lang={isJapanese ? 'ja' : 'en'} />
               <Definition value={word.definition} />
               {word.forms && word.forms.length > 0 ? (
                 <div className="forms">
@@ -700,7 +700,7 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                 </div>
                 <span className="tag subtle">{word.kind === 'word' ? '单词' : '短语'}</span>
               </div>
-              <Phonetic value={word.phonetic} />
+              <Phonetic value={word.phonetic} lang={isJapanese ? 'ja' : 'en'} />
               <Definition value={word.definition} />
               {word.forms && word.forms.length > 0 ? (
                 <div className="forms">
@@ -978,7 +978,7 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
                 <div>
                   <p className="eyebrow">词条回顾</p>
                   <h2 className="reveal-word" lang={isJapanese ? 'ja' : 'en'}>{word.word}</h2>
-                  <Phonetic value={word.phonetic} />
+                  <Phonetic value={word.phonetic} lang={isJapanese ? 'ja' : 'en'} />
                 </div>
                 <span className="tag subtle">{LEVEL_LABEL[derived?.wordStates.get(word.id)?.level ?? 0]}</span>
               </div>

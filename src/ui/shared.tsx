@@ -207,7 +207,13 @@ export function LevelBadge({ level }: { level: MasteryLevel }): React.ReactEleme
   );
 }
 
-export function Phonetic({ value }: { value: string }): React.ReactElement | null {
+export function Phonetic({
+  value,
+  lang,
+}: {
+  value: string;
+  lang?: string;
+}): React.ReactElement | null {
   if (!value) return null;
   const parts = value
     .split(/[;；]/)
@@ -215,7 +221,7 @@ export function Phonetic({ value }: { value: string }): React.ReactElement | nul
     .filter(Boolean);
   if (parts.length === 0) return null;
   return (
-    <span className="phonetic">
+    <span className="phonetic" lang={lang}>
       {parts.map((part, i) => (
         <span key={`${part}-${i}`} className="phonetic-part">
           /{part}/
