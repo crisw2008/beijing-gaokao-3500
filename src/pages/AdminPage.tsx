@@ -3,6 +3,7 @@ import { SETTING_LIMITS } from '../lib/constants';
 import type { ProfileStore, StoreSnapshot } from '../lib/profileStore';
 import { addDays, formatDateTime, formatDuration, formatFullDate, localDateKey } from '../lib/time';
 import type { AnswerEvent } from '../lib/types';
+import { AdminTestsPanel } from './AdminTestsPanel';
 import {
   EmptyState,
   Icon,
@@ -269,16 +270,16 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
                   {percentText(day.firstObjectiveCorrect, day.firstObjectiveAttempts)}
                 </span>
                 <span className="metric-sub">
-                  {day.firstObjectiveCorrect} / {day.firstObjectiveAttempts}
+                  {day.firstObjectiveCorrect} / {day.firstObjectiveAttempts} 次 · 首遍作答
                 </span>
               </div>
               <div className="metric-card plain">
-                <span className="metric-label">独立拼写</span>
+                <span className="metric-label">独立拼写题正确率</span>
                 <span className="metric-value">
                   {percentText(day.spellingCorrect, day.spellingAttempts)}
                 </span>
                 <span className="metric-sub">
-                  {day.spellingCorrect} / {day.spellingAttempts}
+                  {day.spellingCorrect} / {day.spellingAttempts} 题 · 仅统计抽到的拼写题
                 </span>
               </div>
               <div className="metric-card plain">
@@ -300,12 +301,29 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
                   {day.lastAt ? `最后活动 ${formatDateTime(day.lastAt)}` : '无活动'}
                 </span>
               </div>
+              <div className="metric-card plain">
+                <span className="metric-label">切屏次数</span>
+                <span className="metric-value">{day.focusLossCount}</span>
+                <span className="metric-sub">
+                  {day.lastFocusLossAt
+                    ? `最近 ${formatDateTime(day.lastFocusLossAt)}`
+                    : '当天未检测到切屏'}
+                </span>
+              </div>
             </div>
+            <p className="muted small admin-metric-note">
+              统计口径：“首次客观正确率”按每个有效轮次第一遍选择/拼写是否答对计算，使用提示答对也算对；自评回忆和纠错重答不计入。“独立拼写题正确率”只统计当天实际抽到的拼写题，不是所有学习词都会出拼写题（新词首题固定看词选义，组内巩固为回忆）。“错词本”标签表示该词历史上答错后尚未恢复，不代表今天答错；今日实际答错的词看上方“当日错词”。管理员发布的考试单独统计成绩，不计入以上指标。
+            </p>
+            <p className="muted small admin-focus-note">
+              切屏指学习界面打开期间切换到其他标签页、应用或锁屏；返回首页、点击浏览器地址栏不计。只记录次数与时间，不记录切到哪里。该统计从 v0.6.0 开始，历史日期不会补算。
+            </p>
           </>
         ) : (
           <p className="muted">这一天还没有任何学习记录。</p>
         )}
       </section>
+
+      <AdminTestsPanel snapshot={snapshot} store={store} />
 
       <section className="card admin-words-card">
         <div className="card-heading">
@@ -336,7 +354,11 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
                       <span className="word-row-title">
                         <span className="word-row-word">{word.word}</span>
                         {state ? <LevelBadge level={state.level} /> : null}
-                        {state?.activeWrong ? <span className="tag warning">错词</span> : null}
+                        {state?.activeWrong ? (
+                          <span className="tag warning" title="历史上答错后尚未恢复，不代表今天答错">
+                            错词本
+                          </span>
+                        ) : null}
                       </span>
                       <span className="word-row-meta">
                         <span>正式 {group.effectiveCount}</span>
@@ -398,7 +420,7 @@ export function AdminPage({ snapshot, store, onBack }: AdminPageProps): React.Re
                         {state?.introduced
                           ? `${state.level >= 3 ? '掌握' : '学习中'} · L${state.level}`
                           : '未学习'}
-                        {state?.activeWrong ? ' · 错词' : ''}
+                        {state?.activeWrong ? ' · 错词本' : ''}
                       </small>
                     </span>
                     <span className="search-result-definition">

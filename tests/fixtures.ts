@@ -4,11 +4,16 @@ import type {
   AnswerEvent,
   DaySummary,
   DerivedProfile,
+  FocusLostEvent,
   Grade,
   LearningSettings,
   PlanGeneratedEvent,
   PlanProgress,
   QuestionType,
+  TestAnswerRecord,
+  TestAssignedEvent,
+  TestAssignmentPayload,
+  TestSubmittedEvent,
   Word,
   WordState,
 } from '../src/lib/types';
@@ -102,6 +107,105 @@ export function makeAnswer(options: AnswerOptions): AnswerEvent {
   };
 }
 
+export function makeTestAssignment(
+  overrides: Partial<TestAssignmentPayload> = {},
+): TestAssignmentPayload {
+  return {
+    id: 'test-1',
+    title: '词汇测验',
+    mode: 'custom',
+    wordIds: ['w1'],
+    questionTypes: ['en-zh-choice'],
+    createdAt: '2026-12-16T01:00:00.000Z',
+    allowRetake: false,
+    createdBy: 'admin',
+    ...overrides,
+  };
+}
+
+export function makeTestAssigned(options: {
+  at: string;
+  date?: string;
+  id?: string;
+  assignment?: Partial<TestAssignmentPayload>;
+}): TestAssignedEvent {
+  sequence += 1;
+  return {
+    schema: 1,
+    id: options.id ?? `test-assigned-${sequence}`,
+    type: 'test.assigned',
+    at: options.at,
+    date: options.date ?? localDateKey(options.at),
+    actorRole: 'admin',
+    writerId: 'admin-test-device',
+    deviceId: 'test-device',
+    assignment: makeTestAssignment(options.assignment),
+  };
+}
+
+export function makeTestAnswer(
+  overrides: Partial<TestAnswerRecord> = {},
+): TestAnswerRecord {
+  return {
+    wordId: 'w1',
+    questionType: 'en-zh-choice',
+    prompt: 'w1',
+    answer: 'n. w1 的释义',
+    response: 'n. w1 的释义',
+    correct: true,
+    hintUsed: false,
+    durationMs: 0,
+    ...overrides,
+  };
+}
+
+export function makeTestSubmitted(options: {
+  at: string;
+  date?: string;
+  id?: string;
+  testId?: string;
+  score?: number;
+  total?: number;
+  answers?: TestAnswerRecord[];
+  durationMs?: number;
+}): TestSubmittedEvent {
+  sequence += 1;
+  const answers = options.answers ?? [makeTestAnswer()];
+  return {
+    schema: 1,
+    id: options.id ?? `test-submitted-${sequence}`,
+    type: 'test.submitted',
+    at: options.at,
+    date: options.date ?? localDateKey(options.at),
+    actorRole: 'learner',
+    writerId: 'learner-test-device',
+    deviceId: 'test-device',
+    testId: options.testId ?? 'test-1',
+    score: options.score ?? answers.filter((answer) => answer.correct).length,
+    total: options.total ?? answers.length,
+    durationMs: options.durationMs ?? 1000,
+    answers,
+  };
+}
+
+export function makeFocusLost(options: {
+  at: string;
+  id?: string;
+  date?: string;
+}): FocusLostEvent {
+  sequence += 1;
+  return {
+    schema: 1,
+    id: options.id ?? `focus-${sequence}`,
+    type: 'focus.lost',
+    at: options.at,
+    date: options.date ?? localDateKey(options.at),
+    actorRole: 'learner',
+    writerId: 'learner-test-device',
+    deviceId: 'test-device',
+  };
+}
+
 export function makeWordState(wordId: string, overrides: Partial<WordState> = {}): WordState {
   return {
     wordId,
@@ -164,6 +268,8 @@ function emptyDay(date: string): DaySummary {
     forgottenWords: 0,
     effectiveMs: 0,
     answerCount: 0,
+    focusLossCount: 0,
+    lastFocusLossAt: null,
     lastAt: null,
     plan: null,
     byType: {},
@@ -184,6 +290,7 @@ export function makeDerived(
     plans,
     planProgress,
     days: new Map([[date, emptyDay(date)]]),
+    tests: [],
     today: date,
     todayPlan: plans.get(date) ?? null,
     todayProgress: planProgress.get(date) ?? null,

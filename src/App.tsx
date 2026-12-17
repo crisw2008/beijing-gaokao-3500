@@ -33,9 +33,10 @@ import { LibraryPage } from './pages/LibraryPage';
 import { MePage } from './pages/MePage';
 import { SetupPage } from './pages/SetupPage';
 import { StatsPage } from './pages/StatsPage';
+import { TestPage } from './pages/TestPage';
 import { Icon, Spinner, type IconName } from './ui/shared';
 
-type View = 'home' | 'learn' | 'library' | 'stats' | 'me' | 'admin';
+type View = 'home' | 'learn' | 'library' | 'stats' | 'me' | 'admin' | 'test';
 
 const NAV_ITEMS: Array<{ view: View; label: string; icon: IconName }> = [
   { view: 'home', label: '学习', icon: 'home' },
@@ -134,7 +135,10 @@ function LearnerNotice({ onAcknowledge }: { onAcknowledge: () => void }): React.
             <strong>哥哥（管理员）可以查看你的记录</strong>，用来帮你调整计划。
           </li>
           <li>
-            计划和新词预览顺序是固定乱序的；每天先复习到期内容，再学和练当天至少 15 个新词，正式检测和组内巩固的顺序会随机打乱。完成当天计划后，还可以继续学习更多词汇。
+            计划和新词预览顺序是固定乱序的；每天先复习到期内容，再学和练当天至少 15 个新词，正式检测和组内巩固的顺序会随机打乱。完成当天计划后，还可以继续学习更多词汇。哥哥发布的考试会显示在首页，提交后成绩和逐题结果会同步给他。
+          </li>
+          <li>
+            学习界面打开时，切到其他标签页、应用或锁屏会被记为一次切屏，哥哥可以在管理视图按日期看到次数和最近时间；不会记录你切到了哪里，返回首页也不计入。
           </li>
           <li>作答会先保存在本机，联网后自动上传；换设备时用同一个存档仓库即可恢复。</li>
           <li>这里没有公开注册入口，GitHub 令牌只保存在这台设备上。</li>
@@ -175,6 +179,7 @@ function Shell({
   onDisconnect: () => void;
 }): React.ReactElement {
   const [view, setView] = useState<View>('home');
+  const [activeTestId, setActiveTestId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -228,6 +233,11 @@ function Shell({
     }
   };
 
+  const handleOpenTest = (testId: string) => {
+    setActiveTestId(testId);
+    setView('test');
+  };
+
   const handleSync = () => {
     void ownStore.syncNow({ pull: true });
   };
@@ -247,6 +257,7 @@ function Shell({
           starting={starting}
           onStart={() => void handleStart()}
           onContinue={() => void handleContinue()}
+          onOpenTest={handleOpenTest}
           onSync={handleSync}
           bankShortLabel={bank.shortLabel}
           bankChoices={bankChoices.map((item) => ({ id: item.id, label: item.label }))}
@@ -262,6 +273,20 @@ function Shell({
           words={wordData.words}
           language={bank.language}
           onExit={() => setView('home')}
+        />
+      ) : null}
+
+      {view === 'test' && activeTestId ? (
+        <TestPage
+          store={ownStore}
+          snapshot={ownSnapshot}
+          words={wordData.words}
+          language={bank.language}
+          testId={activeTestId}
+          onExit={() => {
+            setActiveTestId(null);
+            setView('home');
+          }}
         />
       ) : null}
 

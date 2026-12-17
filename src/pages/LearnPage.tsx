@@ -369,6 +369,21 @@ export function LearnPage({ store, snapshot, words, language, onExit }: LearnPag
     }
   }, [stage, question?.type, item?.id]);
 
+  // 切屏统计：学习界面尚未进入小结时监听页面进入后台。
+  // 浏览器只在切到其他标签/应用或锁屏时把页面标为 hidden；返回首页、
+  // 点击浏览器地址栏等仍保持页面可见的操作不会被记录。
+  useEffect(() => {
+    if (stage === 'summary') return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      void store.recordFocusLoss().catch((error) => {
+        console.warn('记录切屏失败', error);
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [stage, store]);
+
   // 软键盘：用视口高度变化撑出底部留白，避免提交按钮被遮挡。
   useEffect(() => {
     const vv = window.visualViewport;

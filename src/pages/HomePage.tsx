@@ -1,6 +1,12 @@
 import React, { useMemo } from 'react';
 import type { BankId } from '../lib/banks';
 import { APP_NAME, NEW_WORDS_PER_GROUP } from '../lib/constants';
+import {
+  bestTestSubmission,
+  latestTestSubmission,
+  testQuestionTypeLabel,
+  testScorePercent,
+} from '../lib/exams';
 import type { DaySummary, WordMeta } from '../lib/types';
 import type { StoreSnapshot } from '../lib/profileStore';
 import { formatDuration, formatFullDate } from '../lib/time';
@@ -17,6 +23,7 @@ export interface HomePageProps {
   starting: boolean;
   onStart: () => void;
   onContinue: () => void;
+  onOpenTest: (testId: string) => void;
   onSync: () => void;
   bankShortLabel: string;
   bankChoices: Array<{ id: BankId; label: string }>;
@@ -30,6 +37,7 @@ export function HomePage({
   starting,
   onStart,
   onContinue,
+  onOpenTest,
   onSync,
   bankShortLabel,
   bankChoices,
@@ -63,6 +71,11 @@ export function HomePage({
   const nextExtraCount = Math.min(NEW_WORDS_PER_GROUP, extraAvailable);
   const extraLearnedToday = Math.max(0, derived.newLearnedToday - (progress?.newTotal ?? 0));
   const todaySummary: DaySummary | undefined = derived.days.get(derived.today);
+  const tests = derived.tests ?? [];
+  const orderedTests = [
+    ...tests.filter((test) => test.submissions.length === 0),
+    ...tests.filter((test) => test.submissions.length > 0),
+  ];
 
   const total = Math.max(1, derived.totalWords);
   const learnedPercent = (derived.totalLearned / total) * 100;
@@ -251,6 +264,68 @@ export function HomePage({
           ) : null}
         </div>
       </section>
+
+      {orderedTests.length > 0 ? (
+        <section className="card exam-card">
+          <div className="card-heading">
+            <div>
+              <h2>考试</h2>
+              <p className="muted small">
+                管理员发布的考试会显示在这里；提交后成绩会保存并同步给管理员。
+              </p>
+            </div>
+            <span className="muted small">{orderedTests.length} 场</span>
+          </div>
+          <ul className="exam-list">
+            {orderedTests.map((test) => {
+              const latest = latestTestSubmission(test);
+              const best = bestTestSubmission(test);
+              const latestPercent = latest
+                ? testScorePercent(latest.score, latest.total)
+                : null;
+              const bestPercent = best ? testScorePercent(best.score, best.total) : null;
+              return (
+                <li className="exam-item" key={test.assignment.id}>
+                  <div className="exam-main">
+                    <div className="exam-title">
+                      <strong>{test.assignment.title}</strong>
+                      {latest ? (
+                        <span className="tag success">已完成</span>
+                      ) : (
+                        <span className="tag subtle">待完成</span>
+                      )}
+                      {test.assignment.allowRetake ? <span className="tag">可重考</span> : null}
+                    </div>
+                    <p className="exam-meta">
+                      {test.assignment.wordIds.length} 题 ·{' '}
+                      {test.assignment.questionTypes
+                        .map((type) => testQuestionTypeLabel(type))
+                        .join(' / ')}
+                    </p>
+                    {latest ? (
+                      <p className="exam-score">
+                        最近 {latest.score}/{latest.total}（{latestPercent}%）
+                        {test.submissions.length > 1 && best
+                          ? ` · 最高 ${best.score}/${best.total}（${bestPercent}%）`
+                          : ''}
+                      </p>
+                    ) : (
+                      <p className="muted small">尚未作答。</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-small"
+                    onClick={() => onOpenTest(test.assignment.id)}
+                  >
+                    {latest ? '查看结果' : '开始考试'}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
 
       <section className="overview-grid">
         <div className="card metric-card">

@@ -2,6 +2,7 @@ import type { BankId } from './banks';
 import { STORAGE_KEYS, sanitizeSettings } from './constants';
 import { normalizeEvents } from './derive';
 import { deriveProfile, applySettings } from './derive';
+import { TEST_LIMITS, TEST_QUESTION_TYPES } from './exams';
 import { GitHubClient, GitHubError } from './github';
 import { uuid } from './hash';
 import { LocalCache, type LogRecord } from './localdb';
@@ -21,6 +22,7 @@ import type {
   AnswerEvent,
   AppEvent,
   DerivedProfile,
+  FocusLostEvent,
   LearnItem,
   LearnSession,
   LearningSettings,
@@ -30,6 +32,10 @@ import type {
   Role,
   SettingsUpdatedEvent,
   SyncStatus,
+  TestAnswerRecord,
+  TestAssignedEvent,
+  TestAssignmentPayload,
+  TestSubmittedEvent,
   Word,
 } from './types';
 
@@ -133,6 +139,7 @@ function parseLogText(text: string): AppEvent[] {
       (e.type === 'settings.updated' ||
         e.type === 'plan.generated' ||
         e.type === 'answer.recorded' ||
+        e.type === 'focus.lost' ||
         e.type === 'test.assigned' ||
         e.type === 'test.submitted')
     );
@@ -955,6 +962,141 @@ export class ProfileStore {
       willRetry,
       event,
     };
+  }
+
+  /**
+   * 管理员向学习者发布一场考试。事件写入学习者仓库，学习者同步后即可看到。
+   * 只接受自定义选词和客观题型；“是否允许重考”随试卷保存。
+   */
+  async assignTest(input: {
+    title: string;
+    wordIds: string[];
+    questionTypes: string[];
+    allowRetake: boolean;
+    note?: string;
+  }): Promise<TestAssignmentPayload> {
+    if (this.actorRole !== 'admin' || this.repoRole !== 'learner') {
+      throw new Error('只有管理员可以向学习者发布考试。');
+    }
+    if (!this.canWrite) throw new Error('当前令牌没有写入学习者存档的权限。');
+
+    const title = input.title.trim();
+    if (!title) throw new Error('请填写考试名称。');
+    if (title.length > TEST_LIMITS.titleMaxLength) {
+      throw new Error(`考试名称不能超过 ${TEST_LIMITS.titleMaxLength} 个字。`);
+    }
+
+    const wordIds = [...new Set(input.wordIds.filter((id) => typeof id === 'string'))];
+    if (wordIds.length === 0) throw new Error('至少选择一个词条。');
+    if (wordIds.length > TEST_LIMITS.wordCountMax) {
+      throw new Error(`一场考试最多选择 ${TEST_LIMITS.wordCountMax} 个词条。`);
+    }
+    const missing = wordIds.find((id) => !this.wordById.has(id));
+    if (missing) throw new Error('选中的词条不在当前词库中，请刷新后重试。');
+
+    const questionTypes = TEST_QUESTION_TYPES.filter((type) =>
+      input.questionTypes.includes(type),
+    );
+    if (questionTypes.length === 0) {
+      throw new Error('请至少选择一种考试题型。');
+    }
+    if (
+      questionTypes.length === 1 &&
+      questionTypes[0] === 'spelling' &&
+      wordIds.some((id) => !this.wordById.get(id)?.spellable)
+    ) {
+      throw new Error('所选词条包含不可拼写的短语；请增加其它题型或移除这些短语。');
+    }
+
+    const note = input.note?.trim();
+    if (note && note.length > TEST_LIMITS.noteMaxLength) {
+      throw new Error(`考试说明不能超过 ${TEST_LIMITS.noteMaxLength} 个字。`);
+    }
+
+    const base = this.baseFields();
+    const assignment: TestAssignmentPayload = {
+      id: uuid(),
+      title,
+      mode: 'custom',
+      wordIds,
+      questionTypes,
+      createdAt: base.at,
+      allowRetake: Boolean(input.allowRetake),
+      createdBy: this.actorRole,
+      ...(note ? { note } : {}),
+    };
+    const event: TestAssignedEvent = {
+      ...base,
+      type: 'test.assigned',
+      assignment,
+    };
+    await this.addEvent(event);
+    await this.syncNow();
+    return assignment;
+  }
+
+  /**
+   * 学习者提交一场考试。答案只进入 test.submitted，不写入 answer.recorded，
+   * 因此不会改变 FSRS、错词本、掌握度或每日学习统计。
+   */
+  async submitTest(
+    testId: string,
+    answers: TestAnswerRecord[],
+    durationMs: number,
+  ): Promise<TestSubmittedEvent> {
+    if (!this.canLearn || !this.canWrite) {
+      throw new Error('当前存档只读，不能提交考试。');
+    }
+    const test = this.currentDerived?.tests.find((item) => item.assignment.id === testId);
+    if (!test) throw new Error('找不到这场考试，请先同步存档。');
+    if (!test.assignment.allowRetake && test.submissions.length > 0) {
+      throw new Error('这场考试不允许重复作答。');
+    }
+    const expected = new Set(test.assignment.wordIds);
+    if (answers.length !== expected.size) {
+      throw new Error('答卷不完整，请重新打开考试。');
+    }
+    const seen = new Set<string>();
+    for (const answer of answers) {
+      if (!expected.has(answer.wordId)) {
+        throw new Error('答卷包含不属于这场考试的词条。');
+      }
+      if (seen.has(answer.wordId)) {
+        throw new Error('同一道题只能提交一次。');
+      }
+      seen.add(answer.wordId);
+    }
+
+    const event: TestSubmittedEvent = {
+      ...this.baseFields(),
+      type: 'test.submitted',
+      testId,
+      score: answers.filter((answer) => answer.correct).length,
+      total: answers.length,
+      durationMs: Math.max(0, Math.round(durationMs)),
+      answers: answers.map((answer) => ({
+        ...answer,
+        durationMs: Math.max(0, Math.round(answer.durationMs || 0)),
+      })),
+    };
+    await this.addEvent(event);
+    await this.syncNow();
+    return event;
+  }
+
+  /**
+   * 记录一次“学习界面进入后台”。由学习页面在 document 变为 hidden 时调用；
+   * 只追加切屏事件，不改动计划、FSRS 或掌握度。事件先写入本机 outbox，
+   * 再尽力立即同步一次，确保管理员能尽快看到。
+   */
+  async recordFocusLoss(): Promise<void> {
+    if (!this.canLearn || !this.canWrite) return;
+    const event: FocusLostEvent = {
+      ...this.baseFields(),
+      type: 'focus.lost',
+    };
+    await this.addEvent(event);
+    await this.syncNow();
   }
 
   async updateSettings(patch: Partial<LearningSettings>): Promise<void> {

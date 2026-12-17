@@ -14,11 +14,15 @@ import type {
   AppEvent,
   DaySummary,
   DerivedProfile,
+  FocusLostEvent,
   MasteryLevel,
   PlanGeneratedEvent,
   PlanProgress,
   QuestionType,
   SettingsUpdatedEvent,
+  TestAssignedEvent,
+  TestProgress,
+  TestSubmittedEvent,
   Word,
   WordReviewStats,
   WordState,
@@ -145,6 +149,9 @@ function summarizeDay(
 ): DaySummary {
   const dayEvents = events.filter((e) => e.date === date).sort(compareEvents);
   const answers = dayEvents.filter((e): e is AnswerEvent => e.type === 'answer.recorded');
+  const focusLosses = dayEvents.filter(
+    (e): e is FocusLostEvent => e.type === 'focus.lost',
+  );
   const evidence = answers.filter(isEvidenceAnswer);
 
   // 新学、复习
@@ -222,12 +229,63 @@ function summarizeDay(
     forgottenWords: forgottenSet.size,
     effectiveMs,
     answerCount: answers.length,
+    focusLossCount: focusLosses.length,
+    lastFocusLossAt: focusLosses[focusLosses.length - 1]?.at ?? null,
     lastAt,
     plan,
     byType,
     masteredWordIds: [...masteredSet],
     forgottenWordIds: [...forgottenSet],
   };
+}
+
+/**
+ * 考试与学习事件相互独立：发布会追加 test.assigned，提交会追加 test.submitted。
+ * 同一考试 id 只采用最早的一条发布事件，避免重复/冲突发布改变已开始的试卷。
+ */
+export function deriveTests(events: readonly AppEvent[]): TestProgress[] {
+  const assignments = new Map<
+    string,
+    { assignment: TestProgress['assignment']; assignedAt: string }
+  >();
+  const submissions = new Map<string, TestSubmittedEvent[]>();
+
+  for (const event of events) {
+    if (event.type === 'test.assigned') {
+      const assignment = (event as TestAssignedEvent).assignment;
+      if (
+        !assignment ||
+        typeof assignment.id !== 'string' ||
+        typeof assignment.title !== 'string' ||
+        !Array.isArray(assignment.wordIds) ||
+        !Array.isArray(assignment.questionTypes)
+      ) {
+        continue;
+      }
+      if (!assignments.has(assignment.id)) {
+        assignments.set(assignment.id, { assignment, assignedAt: event.at });
+      }
+      continue;
+    }
+    if (event.type === 'test.submitted') {
+      const submission = event as TestSubmittedEvent;
+      if (typeof submission.testId !== 'string' || !Array.isArray(submission.answers)) continue;
+      const list = submissions.get(submission.testId);
+      if (list) list.push(submission);
+      else submissions.set(submission.testId, [submission]);
+    }
+  }
+
+  return [...assignments.values()]
+    .map(({ assignment, assignedAt }) => ({
+      assignment,
+      assignedAt,
+      submissions: (submissions.get(assignment.id) ?? []).slice().sort(compareEvents),
+    }))
+    .sort((a, b) => {
+      const time = Date.parse(b.assignedAt) - Date.parse(a.assignedAt);
+      return time !== 0 ? time : b.assignment.id.localeCompare(a.assignment.id);
+    });
 }
 
 export interface DeriveOptions {
@@ -402,6 +460,7 @@ export async function deriveProfile(
     plans,
     planProgress,
     days,
+    tests: deriveTests(events),
     today,
     todayPlan,
     todayProgress,

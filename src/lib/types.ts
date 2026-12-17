@@ -185,6 +185,14 @@ export interface AnswerEvent extends EventBase {
   group?: number;
 }
 
+/**
+ * 学习界面进入后台（切换标签页/应用、锁屏）时追加的记录。
+ * 只保存发生时间，不保存切到了哪里；用于管理者按日查看切屏次数。
+ */
+export interface FocusLostEvent extends EventBase {
+  type: 'focus.lost';
+}
+
 export interface TestAssignmentPayload {
   id: string;
   title: string;
@@ -228,6 +236,7 @@ export type AppEvent =
   | SettingsUpdatedEvent
   | PlanGeneratedEvent
   | AnswerEvent
+  | FocusLostEvent
   | TestAssignedEvent
   | TestSubmittedEvent;
 
@@ -360,6 +369,15 @@ export interface WordState {
   answers: AnswerEvent[];
 }
 
+/** 一场已发布考试及其收到的全部提交，由事件日志派生。 */
+export interface TestProgress {
+  assignment: TestAssignmentPayload;
+  /** 发布事件的写入时间（管理员设备时钟） */
+  assignedAt: string;
+  /** 按提交时间升序 */
+  submissions: TestSubmittedEvent[];
+}
+
 export interface DaySummary {
   date: string;
   newLearned: number;
@@ -375,6 +393,10 @@ export interface DaySummary {
   forgottenWords: number;
   effectiveMs: number;
   answerCount: number;
+  /** 学习界面进入后台的检测次数（不含返回首页、地址栏聚焦等未离开页面的操作） */
+  focusLossCount: number;
+  /** 当日最近一次检测到切屏的时间 */
+  lastFocusLossAt: string | null;
   lastAt: string | null;
   plan: PlanGeneratedEvent | null;
   /** 题型统计 */
@@ -400,6 +422,8 @@ export interface DerivedProfile {
   plans: Map<string, PlanGeneratedEvent>;
   planProgress: Map<string, PlanProgress>;
   days: Map<string, DaySummary>;
+  /** 管理员发布的考试，按发布时间倒序 */
+  tests: TestProgress[];
   today: string;
   todayPlan: PlanGeneratedEvent | null;
   todayProgress: PlanProgress | null;
